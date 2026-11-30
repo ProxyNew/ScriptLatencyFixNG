@@ -1,10 +1,11 @@
-// Papyrus Improvements NG 0.3.1: an SKSE
-// plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and the script VM exists it marks the
-// natives of kTasklet callable from tasklets through the VM's slot 25, and with Rollover=1 swaps the VM vtable's slot 4
-// (VM::Update) so the message slice gets the time VM::Update's other shares leave unused. Switches: PapyrusImprovementsNG.ini
-// beside the DLL, optional (TaskletNatives, Rollover, NoStackDumps). Log: PapyrusImprovementsNG.log beside the DLL.
+// Papyrus Improvements NG 0.4.0: an SKSE plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and
+// the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
+// Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
+// leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, Rollover, NoStackDumps,
+// ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside the DLL.
 #define NOMINMAX
 #include <windows.h>
+#include <intrin.h>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +19,7 @@ char g_dir[MAX_PATH];                              // the DLL's folder, with the
 double g_msPerTick = 0;                            // QueryPerformanceCounter's
 volatile LONG64 g_rollCalls = 0, g_rollTicks = 0;  // the rollover's extra slices and their time
 int g_marks = 0;                                   // the tasklet natives marked
+volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unformatted (nothing reads them), dropped (cap)
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
 void Line(const char* fmt, ...) {
@@ -40,17 +42,17 @@ template <class T> T Read(uintptr_t p) { return *reinterpret_cast<volatile T*>(p
 DWORD WINAPI CountsLoop(void*) {
     for (;;) {
         Sleep(60000);
-        Line("slices rollover=%lld us=%.0f; tasklet natives marked=%d", g_rollCalls, g_rollTicks * g_msPerTick * 1000,
-             g_marks);
+        Line("slices rollover=%lld us=%.0f; tasklet natives marked=%d; errors unformatted=%lld dropped=%lld", g_rollCalls,
+             g_rollTicks * g_msPerTick * 1000, g_marks, g_unformatted, g_dropped);
     }
 }
 
 // --- installing -----------------------------------------------------------------------------------------------------
 // Readers marked callable from tasklets, so a call runs inline instead of in a later frame's message slice: each
-// writes nothing shared and reads state no tasklet writes (natives/PLAN.md section 1); a value read one or more
-// frames sooner counts as exact (the maintainer, 29 Nov). A member native on an object whose lock another stack holds
+// writes nothing shared and reads state no tasklet writes; a value read one or more
+// frames sooner counts as exact. A member native on an object whose lock another stack holds
 // is still queued to the message slice (AttemptCall 0144E370), mark or not. GetDistance and GetPositionX/Y/Z read
-// the position no tasklet-callable native writes (natives/PLAN2.md part 1). Held, unsafe there: GetActorValue,
+// the position no tasklet-callable native writes. Held, unsafe there: GetActorValue,
 // IsInFaction, IsInCombat (nothing shows where CombatController is freed).
 constexpr const char* kTasklet[][2] = {{"Game", "GetPlayer"}, {"Utility", "GetCurrentRealTime"},
                                        {"Weather", "GetCurrentWeather"}, {"ObjectReference", "Is3DLoaded"},
@@ -80,7 +82,7 @@ bool Swap(uintptr_t* vt, int s, void* fn, uintptr_t& prev) {
     return ok;
 }
 
-// --- the message-slice rollover (papyrus/LEVERS.md lever 1) ---------------------------------------------------------
+// --- the message-slice rollover (Rollover) ---------------------------------------------------------
 // VM::Update (slot 4, 01444210) splits its budget in ms into fixed shares (45% the message queue 0144F620, 40% resume,
 // 5% each resets, arrays, cleanup); time a share leaves unused is lost. After it, when messages wait (vm+0x8278) and
 // at least the caller's floor (0.1 ms, 01AD282C) of the budget is left, the slice runs once more with the rest, under
@@ -109,7 +111,7 @@ uint64_t RolloverUpdate(uintptr_t vm, float ms) {
     return r;
 }
 
-// --- the stack-dump disable (papyrus/l60/PLAN.md lever 2) ------------------------------------------------------------
+// --- the stack-dump disable (NoStackDumps) ------------------------------------------------------------
 // BSTEventSink_BSScript::StatsEvent_::Handle: 009C90E1..009C9101 (33 bytes) is the overstress check that sets the dump flag r14b
 // (xor 009C90C7, mov r14b,1 at 009C90F9). NOPs there leave r14b 0, so no stack dump starts; both entries (the jne at
 // 009C90D7, the jmp at 009C90DF) land on 009C90E1 or 009C9102, and the other paths are not touched. The same bytes
@@ -125,6 +127,155 @@ void NoStackDumps() {
     VirtualProtect(at, sizeof kOrig, old, &old);
     FlushInstructionCache(GetCurrentProcess(), at, sizeof kOrig);
     Line("NoStackDumps: 33 bytes at 009C90E1 set to NOP");
+}
+
+// --- script errors (ErrorSkipFormat, ErrorRepeatCap) -------------------------------------------------------------------
+// Every VM error is built by the formatter 0142EB00 (stack, message, severity, out, size: "%s: %s\nstack:" and a line
+// per frame into out) and then posted by 0142DD80 (logger, out, severity). Each of the formatter's 65 calls in its 40
+// callers passes out straight to that post and to nothing else (read from the decompile). The post counts the
+// error per thread (hash table logger+0x70 under the lock logger+0x60, read only by CompiledScriptLoader::GetClass
+// 014382B0 through 0142E1E0 and 0142E2C0), writes the text to the Papyrus log when bEnableLogging (byte 02019438) is set
+// (logger vfunc +8, 009A43D0), then sends a LogEvent to the sinks of the source at logger+8 (sinks' count at
+// logger+0x18, pending adds' at logger+0x30). The logger is the VM's (vm+0x80). Neither lever touches the script.
+using FormatFn = uintptr_t (*)(uintptr_t, const char*, uint32_t, char*, uint32_t);
+using PostFn = uintptr_t (*)(uintptr_t, const char*, uint32_t);
+FormatFn g_format = nullptr;
+PostFn g_post = nullptr;
+bool g_skipFormat = false;         // ErrorSkipFormat
+uint32_t g_cap = 0;                // ErrorRepeatCap: errors formatted and posted per site and second, 0 off
+thread_local bool t_drop = false;  // the formatter dropped this thread's error: its post only counts it
+
+// ErrorRepeatCap's sites, direct-mapped by key (a new key evicts the slot's site), each under its own spin flag.
+struct Site { volatile LONG lock; uint32_t second, posted, dropped; uintptr_t key; };
+Site g_sites[256];
+
+// The post's per-thread count without the post: 0142DD80's lookup, then its insert-or-assign 0142F2C0.
+void CountOnly(uintptr_t logger, uint32_t sev) {
+    if (sev - 1 > 2) return;
+    uintptr_t held;
+    reinterpret_cast<void (*)(uintptr_t*, uintptr_t)>(g_exe + 0x1949B0)(&held, logger + 0x60);  // Mutex::Lock1
+    uint32_t tid = GetCurrentThreadId(), h = 0;
+    reinterpret_cast<void (*)(uint32_t*, uint32_t)>(g_exe + 0xCC83E0)(&h, tid);  // the table's hash
+    struct alignas(8) { uint32_t fatal, error, warning; } c = {};             // an entry's +4, +8, +0xC
+    if (const uintptr_t base = Read<uintptr_t>(logger + 0x90)) {
+        uintptr_t e = base + ((Read<uint32_t>(logger + 0x74) - 1) & h) * 0x18;
+        if (Read<uintptr_t>(e + 0x10))
+            for (;;) {
+                if (Read<uint32_t>(e) == tid) { memcpy(&c, reinterpret_cast<void*>(e + 4), 12); break; }
+                e = Read<uintptr_t>(e + 0x10);
+                if (e == Read<uintptr_t>(logger + 0x80)) break;
+            }
+    }
+    ++(sev == 1 ? c.warning : sev == 2 ? c.error : c.fatal);
+    reinterpret_cast<void (*)(uintptr_t, uint32_t*, void*)>(g_exe + 0x142F2C0)(logger + 0x70, &tid, &c);
+    Unlock(logger + 0x60);
+}
+
+// True: the error at this site is formatted and posted (up to g_cap a second); the first one of a later second first
+// posts how many the site dropped before.
+bool Admit(uintptr_t key, uintptr_t site, uintptr_t logger) {
+    Site& s = g_sites[(key * 0x9E3779B97F4A7C15ull) >> 56];
+    const uint32_t now = static_cast<uint32_t>(GetTickCount64() / 1000);
+    while (InterlockedExchange(&s.lock, 1)) YieldProcessor();
+    if (s.key != key) s.key = key, s.second = now, s.posted = s.dropped = 0;
+    uint32_t dropped = 0;
+    if (s.second != now) dropped = s.dropped, s.second = now, s.posted = s.dropped = 0;
+    const bool ok = s.posted < g_cap;
+    ++(ok ? s.posted : s.dropped);
+    InterlockedExchange(&s.lock, 0);
+    if (dropped) {
+        char b[128];
+        snprintf(b, sizeof b, "Papyrus Improvements NG: suppressed %u repeats of the last error at exe+%llX", dropped,
+                 static_cast<unsigned long long>(site - g_exe));
+        g_post(logger, b, 1);  // a warning: the error count GetClass reads stays as it was
+    }
+    return ok;
+}
+
+// The formatter's detour. ErrorSkipFormat: an empty text when the log is off and no sink is registered (both read every
+// call). ErrorRepeatCap: per site (the call's return address and the erroring frame's function) at most g_cap a second.
+uintptr_t Format(uintptr_t stack, const char* msg, uint32_t sev, char* out, uint32_t size) {
+    if (!out || !size) return g_format(stack, msg, sev, out, size);
+    const uintptr_t logger = Read<uintptr_t>(g_vm + 0x80);
+    if (g_skipFormat && !Read<uint8_t>(g_exe + 0x2019438) && !Read<uint32_t>(logger + 0x18) &&
+        !Read<uint32_t>(logger + 0x30)) {
+        out[0] = 0;
+        InterlockedIncrement64(&g_unformatted);
+        return 0;
+    }
+    if (g_cap) {
+        const uintptr_t site = reinterpret_cast<uintptr_t>(_ReturnAddress());
+        const uintptr_t top = stack ? Read<uintptr_t>(stack + 0x60) : 0;  // the stack's top frame, its function at +0x10
+        if (!Admit(site ^ (top ? Read<uintptr_t>(top + 0x10) : 0), site, logger)) {
+            out[0] = 0;
+            t_drop = true;
+            InterlockedIncrement64(&g_dropped);
+            return 0;
+        }
+    }
+    return g_format(stack, msg, sev, out, size);
+}
+
+// The post's detour: a dropped error is only counted.
+uintptr_t Post(uintptr_t logger, const char* text, uint32_t sev) {
+    if (!t_drop) return g_post(logger, text, sev);
+    t_drop = false;
+    CountOnly(logger, sev);
+    return 0;
+}
+
+// Sends exe+rva to fn through a stub near the image, *orig the trampoline: the first len bytes (whole instructions,
+// position independent, len 5..8) must be check and move to the trampoline. Else nullptr, with the first bytes in why.
+void* Detour(uint32_t rva, const char* check, size_t len, void* fn, void** orig, char (&why)[48]) {
+    static uint8_t* stubs = nullptr;
+    for (uintptr_t a = (g_exe - 0x10000000) & ~static_cast<uintptr_t>(0xFFFF); !stubs && a > g_exe - 0x70000000; a -= 0x10000)
+        stubs = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(a), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    uint8_t* f = reinterpret_cast<uint8_t*>(g_exe + rva);
+    if (!stubs) return strcpy_s(why, " (no stub page)"), nullptr;
+    if (memcmp(f, check, len) != 0) {
+        for (size_t i = 0; i < len; ++i) snprintf(why + i * 3, 4, " %02X", f[i]);
+        return nullptr;
+    }
+    uint8_t *jump = stubs, *tramp = stubs + 16;
+    stubs += 48;
+    auto abs = [](uint8_t* at, uintptr_t to) { at[0] = 0xFF, at[1] = 0x25, memset(at + 2, 0, 4), memcpy(at + 6, &to, 8); };
+    abs(jump, reinterpret_cast<uintptr_t>(fn));
+    memcpy(tramp, f, len);
+    abs(tramp + len, g_exe + rva + len);
+    *orig = tramp;  // before the jump is written: a thread entering at once finds it
+    const int32_t rel = static_cast<int32_t>(jump - (f + 5));
+    uint8_t patch[8];  // function entries are 16-aligned: one 8-byte store, so no thread sees a half-written jump
+    memcpy(patch, f, 8);
+    patch[0] = 0xE9;
+    memcpy(patch + 1, &rel, 4);
+    memset(patch + 5, 0x90, len - 5);
+    DWORD old;
+    VirtualProtect(f, 8, PAGE_EXECUTE_READWRITE, &old);
+    InterlockedExchange64(reinterpret_cast<volatile LONG64*>(f), *reinterpret_cast<LONG64*>(patch));
+    VirtualProtect(f, 8, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), f, 8);
+    why[0] = 0;
+    return tramp;
+}
+
+// The formatter's prologue 48 8B C4 55 41 54 (mov rax,rsp; push rbp; push r12) moves whole to the trampoline: the
+// detour reaches it by a call, so mov rax,rsp there sees the rsp of a direct call.
+void InstallErrorLevers(bool skip, uint32_t cap) {
+    char why[48] = "";
+    auto o = [](auto& p) { return reinterpret_cast<void**>(&p); };
+    if (cap && !Detour(0x142DD80, "\x40\x53\x55\x56\x57", 5, reinterpret_cast<void*>(&Post), o(g_post), why)) {
+        Line("ErrorRepeatCap=%u: skipped, the post 0142DD80 starts%s", cap, why);
+        cap = 0;
+    } else if (cap) Line("ErrorRepeatCap=%u: installed (post 0142DD80 hooked%s)", cap, why);
+    else Line("ErrorRepeatCap=0: left");
+    if (!skip && !cap) return void(Line("ErrorSkipFormat=0: left"));
+    if (!Detour(0x142EB00, "\x48\x8B\xC4\x55\x41\x54", 6, reinterpret_cast<void*>(&Format), o(g_format), why)) {
+        Line("ErrorSkipFormat=%d: skipped, and the cap with it: the formatter 0142EB00 starts%s", skip, why);
+        return;  // the post's detour, if any, passes everything on: t_drop stays false
+    }
+    g_skipFormat = skip;
+    g_cap = cap;
+    Line(skip ? "ErrorSkipFormat=1: installed (formatter 0142EB00 hooked%s)" : "ErrorSkipFormat=0: left (formatter 0142EB00 hooked%s for the cap)", why);
 }
 
 // Runs once both the VM (SKSE's Papyrus callback) and kDataLoaded have been seen, on the thread of the later one.
@@ -143,6 +294,8 @@ void Install() {
     Line("TaskletNatives=%d Rollover=%d", tasklets, rollover);
     if (GetPrivateProfileIntA("PapyrusImprovementsNG", "NoStackDumps", 1, ini) != 0) NoStackDumps();
     else Line("NoStackDumps=0: left");
+    InstallErrorLevers(GetPrivateProfileIntA("PapyrusImprovementsNG", "ErrorSkipFormat", 1, ini) != 0,
+                       GetPrivateProfileIntA("PapyrusImprovementsNG", "ErrorRepeatCap", 10, ini));
     if (tasklets)
         for (const auto& n : kTasklet) {
             using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
@@ -183,7 +336,7 @@ struct VersionData {
     uint32_t versionIndependenceEx, versionIndependence, compatibleVersions[16], seVersionRequired;
 };
 __declspec(dllexport) VersionData SKSEPlugin_Version = {
-    1, (3u << 16) | (1u << 4), "PapyrusImprovementsNG", "", "", 1, 0, {(1u << 24) | (6u << 16) | (1170u << 4)}, 0};
+    1, 4u << 16, "PapyrusImprovementsNG", "", "", 1, 0, {(1u << 24) | (6u << 16) | (1170u << 4)}, 0};
 
 struct SKSEInterface {
     uint32_t skseVersion, runtimeVersion, editorVersion, isEditor;
@@ -207,10 +360,10 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     g_log = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     if (skse->runtimeVersion != SKSEPlugin_Version.compatibleVersions[0]) {
-        Line("Papyrus Improvements NG 0.3.1: runtime %08X is not 1.6.1170, nothing installed", skse->runtimeVersion);
+        Line("Papyrus Improvements NG 0.4.0: runtime %08X is not 1.6.1170, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Papyrus Improvements NG 0.3.1 for Skyrim SE 1.6.1170");
+    Line("Papyrus Improvements NG 0.4.0 for Skyrim SE 1.6.1170");
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {

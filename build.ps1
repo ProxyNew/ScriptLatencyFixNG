@@ -1,4 +1,4 @@
-# Builds build\PapyrusImprovementsNG.dll (no CommonLib) with Visual Studio 2022's x64 compiler.
+# Builds mods\PapyrusImprovementsNG\build\PapyrusImprovementsNG.dll (no CommonLib) with Visual Studio 2022's x64 compiler.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $build = Join-Path $root 'build'
