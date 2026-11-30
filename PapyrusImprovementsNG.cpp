@@ -54,10 +54,15 @@ DWORD WINAPI CountsLoop(void*) {
 // is still queued to the message slice (AttemptCall 0144E370), mark or not. GetDistance and GetPositionX/Y/Z read
 // the position no tasklet-callable native writes. Held, unsafe there: GetActorValue,
 // IsInFaction, IsInCombat (nothing shows where CombatController is freed).
+// Quest stage/flag reads and game time see another stack's queued write one frame later; RandomFloat/RandomInt share
+// the engine's unlocked generator (a race repeats a number, never crashes).
 constexpr const char* kTasklet[][2] = {{"Game", "GetPlayer"}, {"Utility", "GetCurrentRealTime"},
                                        {"Weather", "GetCurrentWeather"}, {"ObjectReference", "Is3DLoaded"},
                                        {"ObjectReference", "GetDistance"}, {"ObjectReference", "GetPositionX"},
-                                       {"ObjectReference", "GetPositionY"}, {"ObjectReference", "GetPositionZ"}};
+                                       {"ObjectReference", "GetPositionY"}, {"ObjectReference", "GetPositionZ"},
+                                       {"Quest", "IsStageDone"}, {"Quest", "GetCurrentStageID"}, {"Quest", "IsRunning"},
+                                       {"Quest", "IsCompleted"}, {"Utility", "RandomFloat"}, {"Utility", "RandomInt"},
+                                       {"Utility", "GetCurrentGameTime"}};
 
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.

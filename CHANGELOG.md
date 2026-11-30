@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- TaskletNatives also covers Quest.IsStageDone, GetCurrentStageID, IsRunning, IsCompleted and Utility.RandomFloat,
+  RandomInt, GetCurrentGameTime (the same bodies on 1.5.97, 1.6.640, 1.6.1170, 1.7.104; VR by name).
+
 ## 0.4.0
 
 - Renamed from LeanScripts: the plugin is PapyrusImprovementsNG.dll, its settings PapyrusImprovementsNG.ini (section
