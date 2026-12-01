@@ -4,6 +4,10 @@
 
 - TaskletNatives also covers Quest.IsStageDone, GetCurrentStageID, IsRunning, IsCompleted and Utility.RandomFloat,
   RandomInt, GetCurrentGameTime (the same bodies on 1.5.97, 1.6.640, 1.6.1170, 1.7.104; VR by name).
+- TaskletNatives also covers Actor.IsDead, IsWeaponDrawn, GetCombatTarget and ObjectReference.GetCurrentLocation,
+  GetLinkedRef, GetAngleX/Y/Z.
+- New TaskletRegistrations (on): RegisterForSingleUpdate and RegisterForAnimationEvent on effects and forms register at
+  once, as on aliases.
 
 ## 0.4.0
 

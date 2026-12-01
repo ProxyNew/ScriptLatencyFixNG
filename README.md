@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Five switches, all on by default (ErrorRepeatCap defaults to 10):
+Six switches, all on by default (ErrorRepeatCap defaults to 10):
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
@@ -14,7 +14,10 @@ Five switches, all on by default (ErrorRepeatCap defaults to 10):
   engine's other script work left unused.
 - `TaskletNatives`: a few read-only functions (Game.GetPlayer, Utility.GetCurrentRealTime, Weather.GetCurrentWeather,
   ObjectReference.Is3DLoaded, GetDistance, GetPositionX/Y/Z, Quest.IsStageDone, GetCurrentStageID, IsRunning,
-  IsCompleted, Utility.RandomFloat, RandomInt, GetCurrentGameTime) run straight away instead of waiting for a later slice.
+  IsCompleted, Utility.RandomFloat, RandomInt, GetCurrentGameTime, Actor.IsDead, IsWeaponDrawn, GetCombatTarget,
+  ObjectReference.GetCurrentLocation, GetLinkedRef, GetAngleX/Y/Z) run straight away instead of waiting for a later slice.
+- `TaskletRegistrations`: RegisterForSingleUpdate and RegisterForAnimationEvent on effects and forms register at once,
+  as on aliases.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
   off and no log listener is registered). The error is still counted and posted, with an empty text.
 - `ErrorRepeatCap`: at most this many errors a second per error site (the engine's error site and the script function)
@@ -37,6 +40,7 @@ Copy `PapyrusImprovementsNG.dll` into `Data/SKSE/Plugins`. To turn a switch off,
 NoStackDumps=1
 Rollover=1
 TaskletNatives=1
+TaskletRegistrations=1
 ErrorSkipFormat=1
 ErrorRepeatCap=10
 ```
