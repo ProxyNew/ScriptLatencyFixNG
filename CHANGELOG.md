@@ -8,6 +8,8 @@
   GetLinkedRef, GetAngleX/Y/Z.
 - New TaskletRegistrations (on): RegisterForSingleUpdate and RegisterForAnimationEvent on effects and forms register at
   once, as on aliases.
+- New TaskletActorReads (off): ten actor and inventory reads run at once; ForceRefTo, Clear and AddForms then wait a
+  slice, so nothing writes that data during a read.
 
 ## 0.4.0
 

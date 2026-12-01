@@ -55,8 +55,8 @@ DWORD WINAPI CountsLoop(void*) {
 // writes nothing shared and reads state no tasklet writes; a value read one or more
 // frames sooner counts as exact. A member native on an object whose lock another stack holds
 // is still queued to the message slice (AttemptCall 0144E370), mark or not. GetDistance and GetPositionX/Y/Z read
-// the position no tasklet-callable native writes. Held, unsafe there: GetActorValue,
-// IsInFaction, IsInCombat (nothing shows where CombatController is freed).
+// the position no tasklet-callable native writes. Actor reads: kActorReads, behind
+// TaskletActorReads, which first unmarks their only inline writers (kSerial).
 // Quest stage/flag reads and game time see another stack's queued write one frame later; RandomFloat/RandomInt share
 // the engine's unlocked generator (a race repeats a number, never crashes).
 constexpr const char* kTasklet[][2] = {{"Game", "GetPlayer"}, {"Utility", "GetCurrentRealTime"},
@@ -72,6 +72,12 @@ constexpr const char* kTasklet[][2] = {{"Game", "GetPlayer"}, {"Utility", "GetCu
 // The bodies of Alias.RegisterForSingleUpdate/RegisterForAnimationEvent, which the game itself marks.
 constexpr const char* kRegister[][2] = {{"ActiveMagicEffect", "RegisterForSingleUpdate"}, {"Form", "RegisterForSingleUpdate"},
                                         {"ActiveMagicEffect", "RegisterForAnimationEvent"}, {"Form", "RegisterForAnimationEvent"}};
+// The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data.
+constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"}};
+constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "GetActorValuePercentage"},
+                                          {"Actor", "GetActorValue"}, {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
+                                          {"Actor", "IsHostileToActor"}, {"Actor", "IsSneaking"},
+                                          {"ObjectReference", "GetItemCount"}, {"Form", "HasKeyword"}, {"FormList", "GetAt"}};
 
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
@@ -317,6 +323,7 @@ void Install() {
         for (const auto& n : table) reinterpret_cast<Mark>(vt[25])(g_vm, n[0], "", n[1], callable);
         (callable ? g_marks : g_unmarks) += static_cast<int>(std::size(table));
     };
+    if (actorReads) mark(kSerial, false), mark(kActorReads, true);  // writers first
     if (tasklets) mark(kTasklet, true);
     if (registrations) mark(kRegister, true);
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
