@@ -2,8 +2,8 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, TaskletFunctors, TaskletCheapReads, TaskletGraph, Rollover, NoStackDumps, ErrorSkipFormat,
-// ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside the DLL.
+// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, TaskletGraph, Rollover, NoStackDumps,
+// ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside the DLL.
 #define NOMINMAX
 #include <windows.h>
 #include <intrin.h>
@@ -68,11 +68,19 @@ constexpr const char* kTasklet[][2] = {{"Game", "GetPlayer"}, {"Utility", "GetCu
                                        {"Utility", "GetCurrentGameTime"}, {"Actor", "IsDead"}, {"Actor", "IsWeaponDrawn"},
                                        {"Actor", "GetCombatTarget"}, {"ObjectReference", "GetCurrentLocation"},
                                        {"ObjectReference", "GetLinkedRef"}, {"ObjectReference", "GetAngleX"},
-                                       {"ObjectReference", "GetAngleY"}, {"ObjectReference", "GetAngleZ"}};
+                                       {"ObjectReference", "GetAngleY"}, {"ObjectReference", "GetAngleZ"},
+                                       {"Quest", "IsStopping"}};
 // The body of Alias.RegisterForSingleUpdate, which the game itself marks: 009C1950 inserts under vm+0x714.
 // Not RegisterForAnimationEvent: 00997B30 finds and inserts in the reference's callback hash map (00999DF0, 00999010,
 // 00999A30) after releasing the registry lock, so two inline calls on one reference would race one unlocked insert.
 constexpr const char* kRegister[][2] = {{"ActiveMagicEffect", "RegisterForSingleUpdate"}, {"Form", "RegisterForSingleUpdate"}};
+// Latent waits and game-time registrations, built as the game's own marked Enable is (NativeLatentFunction1, shared Call
+// 0143DC00, +0x42 set): Wait, WaitMenuMode and WaitGameTime (009C14F0, 009C1660, 009C17D0) insert the stack under the
+// VM's spinlock vm+0x69C, a wait <= 0 returning at once; RegisterForSingleUpdateGameTime (009C1D50) inserts under
+// vm+0x714 as the marked RegisterForSingleUpdate (009C1950) does.
+constexpr const char* kLatent[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenuMode"}, {"Utility", "WaitGameTime"},
+                                      {"Form", "RegisterForSingleUpdateGameTime"},
+                                      {"ActiveMagicEffect", "RegisterForSingleUpdateGameTime"}};
 // The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data.
 constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"}};
 constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "GetActorValuePercentage"},
@@ -329,10 +337,12 @@ void Install() {
     snprintf(ini, sizeof ini, "%sPapyrusImprovementsNG.ini", g_dir);
     const auto on = [&](const char* k, int d) { return GetPrivateProfileIntA("PapyrusImprovementsNG", k, d, ini) != 0; };
     const bool tasklets = on("TaskletNatives", 1), registrations = on("TaskletRegistrations", 1),
-               actorReads = on("TaskletActorReads", 1), functors = on("TaskletFunctors", 0),
-               cheapReads = on("TaskletCheapReads", 1), graph = on("TaskletGraph", 0), rollover = on("Rollover", 1);
-    Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletFunctors=%d TaskletCheapReads=%d "
-         "TaskletGraph=%d Rollover=%d", tasklets, registrations, actorReads, functors, cheapReads, graph, rollover);
+               actorReads = on("TaskletActorReads", 1), latent = on("TaskletLatent", 1),
+               functors = on("TaskletFunctors", 0), cheapReads = on("TaskletCheapReads", 1), graph = on("TaskletGraph", 0),
+               rollover = on("Rollover", 1);
+    Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d TaskletFunctors=%d "
+         "TaskletCheapReads=%d TaskletGraph=%d Rollover=%d", tasklets, registrations, actorReads, latent, functors,
+         cheapReads, graph, rollover);
     if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
     InstallErrorLevers(on("ErrorSkipFormat", 1),
@@ -345,6 +355,7 @@ void Install() {
     if (actorReads) mark(kSerial, false), mark(kActorReads, true);  // writers first
     if (tasklets) mark(kTasklet, true);
     if (registrations) mark(kRegister, true);
+    if (latent) mark(kLatent, true);
     if (functors) mark(kFunctors, true);
     if (cheapReads) mark(kCheapReads, true);
     if (graph) mark(kGraph, true);

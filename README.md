@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Ten switches; TaskletFunctors and TaskletGraph are off by default, the rest are on (ErrorRepeatCap defaults to 10):
+Eleven switches; TaskletFunctors and TaskletGraph are off by default, the rest are on (ErrorRepeatCap defaults to 10):
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
@@ -15,13 +15,16 @@ Ten switches; TaskletFunctors and TaskletGraph are off by default, the rest are 
 - `TaskletNatives`: a few read-only functions (Game.GetPlayer, Utility.GetCurrentRealTime, Weather.GetCurrentWeather,
   ObjectReference.Is3DLoaded, GetDistance, GetPositionX/Y/Z, Quest.IsStageDone, GetCurrentStageID, IsRunning,
   IsCompleted, Utility.RandomFloat, RandomInt, GetCurrentGameTime, Actor.IsDead, IsWeaponDrawn, GetCombatTarget,
-  ObjectReference.GetCurrentLocation, GetLinkedRef, GetAngleX/Y/Z) run straight away instead of waiting for a later slice.
+  ObjectReference.GetCurrentLocation, GetLinkedRef, GetAngleX/Y/Z, Quest.IsStopping) run straight away instead of
+  waiting for a later slice.
 - `TaskletRegistrations`: RegisterForSingleUpdate on effects and forms registers at once, as on aliases. It has its own
   switch: TaskletNatives=0, which in 0.4.0 left every function waiting, no longer turns this off.
 - `TaskletActorReads`: ten actor and inventory reads (Actor.IsInCombat, GetActorValue, GetActorValuePercentage,
   IsInFaction, GetFactionRank, IsHostileToActor, IsSneaking, ObjectReference.GetItemCount, Form.HasKeyword,
   FormList.GetAt) run at once; ReferenceAlias.ForceRefTo, Clear and FormList.AddForms then wait a slice, so nothing
   writes that data during a read.
+- `TaskletLatent`: Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and effects
+  start their wait or registration at once instead of a slice later, as the game's own Enable does.
 - `TaskletFunctors` (off): ObjectReference.MoveTo, SetPosition, SetAngle and Actor.RemoveSpell hand their change to the
   game at once instead of waiting a slice; the game applies it at the same point as before (after the frame's render, or
   on its task queue).
@@ -54,6 +57,7 @@ Rollover=1
 TaskletNatives=1
 TaskletRegistrations=1
 TaskletActorReads=1
+TaskletLatent=1
 TaskletFunctors=0
 TaskletCheapReads=1
 TaskletGraph=0

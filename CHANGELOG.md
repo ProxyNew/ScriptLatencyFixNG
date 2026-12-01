@@ -10,6 +10,9 @@
   TaskletNatives=0 no longer turns it off.
 - New TaskletActorReads (on): ten actor and inventory reads run at once; ForceRefTo, Clear and AddForms then wait a
   slice, so nothing writes that data during a read.
+- TaskletNatives also covers Quest.IsStopping.
+- New TaskletLatent (on): Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and
+  effects start their wait or registration at once instead of a slice later.
 - New TaskletFunctors (off): ObjectReference.MoveTo, SetPosition, SetAngle and Actor.RemoveSpell queue their change at
   once instead of a slice later.
 - New TaskletCheapReads (on): Location.IsChild, Weather.GetClassification, Actor.IsCommandedActor, GetSleepState,
