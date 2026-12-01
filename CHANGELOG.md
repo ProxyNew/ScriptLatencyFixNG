@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) the seven tasklet switches are off: their marks there
+- Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) the six tasklet switches are off: their marks there
   were no-ops or overrode its exclusions, which made self-paced script loops outrun the VM's budget.
 - TaskletNatives also covers Quest.IsStageDone, GetCurrentStageID, IsRunning, IsCompleted and Utility.RandomFloat,
   RandomInt, GetCurrentGameTime (the same bodies on 1.5.97, 1.6.640, 1.6.1170, 1.7.104; VR by name).
@@ -15,11 +15,10 @@
 - TaskletNatives also covers Quest.IsStopping.
 - New TaskletLatent (on): Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and
   effects start their wait or registration at once instead of a slice later.
-- New TaskletFunctors (off): ObjectReference.MoveTo, SetPosition, SetAngle and Actor.RemoveSpell queue their change at
-  once instead of a slice later.
+- New TaskletFunctors (off): ObjectReference.MoveTo, SetPosition and SetAngle queue their change at once instead of a
+  slice later.
 - New TaskletCheapReads (on): Location.IsChild, Weather.GetClassification, Actor.IsCommandedActor, GetSleepState,
   ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation, Package.GetTemplate and Cell.IsInterior run at once.
-- New TaskletGraph (off): ObjectReference.SetAnimationVariableFloat runs at once.
 
 ## 0.4.0
 

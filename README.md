@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Eleven switches; TaskletFunctors and TaskletGraph are off by default, the rest are on (ErrorRepeatCap defaults to 10):
+Ten switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCap defaults to 10):
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
@@ -25,15 +25,13 @@ Eleven switches; TaskletFunctors and TaskletGraph are off by default, the rest a
   writes that data during a read.
 - `TaskletLatent`: Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and effects
   start their wait or registration at once instead of a slice later, as the game's own Enable does.
-- `TaskletFunctors` (off): ObjectReference.MoveTo, SetPosition, SetAngle and Actor.RemoveSpell hand their change to the
-  game at once instead of waiting a slice; the game applies it at the same point as before (after the frame's render, or
-  on its task queue).
-- `TaskletCheapReads`: nine reads of one stored value (Location.IsChild, Weather.GetClassification,
+- `TaskletFunctors` (off): ObjectReference.MoveTo, SetPosition and SetAngle hand their change to the game at once
+  instead of waiting a slice; the game applies it at the same point as before (after the frame's render).
+- `TaskletCheapReads`: nine reads that write nothing (Location.IsChild, Weather.GetClassification,
   Actor.IsCommandedActor, GetSleepState, ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation,
-  Package.GetTemplate, Cell.IsInterior) run at once.
-- `TaskletGraph` (off): ObjectReference.SetAnimationVariableFloat runs at once; the game writes the variable under the
-  animation graph's own lock.
-- Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), the seven tasklet switches are off and the
+  Package.GetTemplate, Cell.IsInterior) run at once. Most read one stored value; GetWorldSpace and GetEditorLocation
+  look the cell and its location up the way GetCurrentLocation does.
+- Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), the six tasklet switches are off and the
   log says so. Papyrus Tweaks already runs the plain reads at once, and the ones it leaves waiting on purpose (Quest,
   Utility, Wait, RegisterForSingleUpdate, Set and Move) pace scripts that loop on them, which then run more often than
   the engine's script budget allows.
@@ -64,7 +62,6 @@ TaskletActorReads=1
 TaskletLatent=1
 TaskletFunctors=0
 TaskletCheapReads=1
-TaskletGraph=0
 ErrorSkipFormat=1
 ErrorRepeatCap=10
 ```

@@ -2,9 +2,9 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, TaskletGraph, Rollover, NoStackDumps,
+// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, Rollover, NoStackDumps,
 // ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside the DLL. Beside Papyrus Tweaks' native
-// speed-up (its jmp at 0144E98D) the seven tasklet switches are off.
+// speed-up (its jmp at 0144E98D) the six tasklet switches are off.
 #define NOMINMAX
 #include <windows.h>
 #include <intrin.h>
@@ -89,22 +89,23 @@ constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "Ge
                                           {"Actor", "IsHostileToActor"}, {"Actor", "IsSneaking"},
                                           {"ObjectReference", "GetItemCount"}, {"Form", "HasKeyword"}, {"FormList", "GetAt"}};
 // Writers that only check the reference and hand the change on, as the game's own marked AddItem and Enable do: MoveTo,
-// SetPosition and SetAngle queue their functor through QueuePostRenderCall and return latent; RemoveSpell queues it on
-// the task queue (TaskQueueInterface::QueueRemoveSpell). Not MoveToNode: it walks the target's 3D (vfunc +0x380, then
-// +0x150 by name) holding no reference, which a tasklet could read while the 3D is released.
+// SetPosition and SetAngle queue their functor through QueuePostRenderCall and return latent. Not RemoveSpell: its
+// QueueRemoveSpell (006595D0) runs Actor::RemoveSpell inline when the task queue is off or its push fails. Not
+// MoveToNode: it walks the target's 3D (vfunc +0x380, then +0x150 by name) holding no reference, which a tasklet could
+// read while the 3D is released.
 constexpr const char* kFunctors[][2] = {{"ObjectReference", "MoveTo"}, {"ObjectReference", "SetPosition"},
-                                        {"ObjectReference", "SetAngle"}, {"Actor", "RemoveSpell"}};
+                                        {"ObjectReference", "SetAngle"}};
 // Reads of one aligned field, a parent chain or a getter of the same kind (a value being changed is read whole, at
 // worst a frame old), writing nothing: Location.IsChild (+0x48 chain), Weather.GetClassification (+0x66F),
-// Actor.IsCommandedActor (+0x206), GetSleepState (+0xC8), ObjectReference.GetParentCell (+0x60), GetWorldSpace,
-// GetEditorLocation (vfunc +0x1E0), Package.GetTemplate, Cell.IsInterior (+0x40).
+// Actor.IsCommandedActor (+0x206), GetSleepState (+0xC8), ObjectReference.GetParentCell (+0x60), Package.GetTemplate,
+// Cell.IsInterior (+0x40). GetWorldSpace (may call GetSaveParentCell 002ED8B0) and GetEditorLocation (vfunc +0x1E0; on a
+// non-actor 002ED660 walks the parent cell, its location and the worldspace location map with a locked extra-data read)
+// are not one stored value: they walk as the marked GetCurrentLocation does, so they add no new exposure.
 constexpr const char* kCheapReads[][2] = {{"Location", "IsChild"}, {"Weather", "GetClassification"},
                                           {"Actor", "IsCommandedActor"}, {"Actor", "GetSleepState"},
                                           {"ObjectReference", "GetParentCell"}, {"ObjectReference", "GetWorldSpace"},
                                           {"ObjectReference", "GetEditorLocation"}, {"Package", "GetTemplate"},
                                           {"Cell", "IsInterior"}};
-// The graph variable write 00A303B0 -> 0054B7D0 -> 0054D880 holds the graph manager's mutex (+0xA0) over the write.
-constexpr const char* kGraph[][2] = {{"ObjectReference", "SetAnimationVariableFloat"}};
 
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
@@ -345,10 +346,10 @@ void Install() {
     const bool tasklets = !pt && on("TaskletNatives", 1), registrations = !pt && on("TaskletRegistrations", 1),
                actorReads = !pt && on("TaskletActorReads", 1), latent = !pt && on("TaskletLatent", 1),
                functors = !pt && on("TaskletFunctors", 0), cheapReads = !pt && on("TaskletCheapReads", 1),
-               graph = !pt && on("TaskletGraph", 0), rollover = on("Rollover", 1);
+               rollover = on("Rollover", 1);
     Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d TaskletFunctors=%d "
-         "TaskletCheapReads=%d TaskletGraph=%d Rollover=%d", tasklets, registrations, actorReads, latent, functors,
-         cheapReads, graph, rollover);
+         "TaskletCheapReads=%d Rollover=%d", tasklets, registrations, actorReads, latent, functors, cheapReads,
+         rollover);
     if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
     InstallErrorLevers(on("ErrorSkipFormat", 1),
@@ -364,7 +365,6 @@ void Install() {
     if (latent) mark(kLatent, true);
     if (functors) mark(kFunctors, true);
     if (cheapReads) mark(kCheapReads, true);
-    if (graph) mark(kGraph, true);
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
