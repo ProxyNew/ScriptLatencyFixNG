@@ -7,6 +7,9 @@
 - New TaskletParity (on, with TaskletActorReads): eleven reads Papyrus Tweaks' fast mode runs at once run at once here
   too (Cell.IsAttached, GetBaseObject, FormList.GetSize, HasForm, Actor.IsEquipped, GetActorValueMax,
   GetEquippedWeapon, HasMagicEffectWithKeyword, Game.FindClosestActor and the two Find...OfAnyTypeInList).
+- New ExtraRounds (1, range 0 to 3, under FastMode): while calls wait and the script update stayed within its budget,
+  up to that many more rounds of the message slice, the resume share and the tasklets run in the same frame on the VM
+  update job's own thread. The counts line adds `rounds extra=`.
 - Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) the six tasklet switches are off: their marks there
   were no-ops or overrode its exclusions, which made self-paced script loops outrun the VM's budget.
 - TaskletNatives also covers Quest.IsStageDone, GetCurrentStageID, IsRunning, IsCompleted and Utility.RandomFloat,
