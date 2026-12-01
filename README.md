@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Seven switches, all on by default (ErrorRepeatCap defaults to 10):
+Eight switches, all on by default (ErrorRepeatCap defaults to 10), and two sizes:
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
@@ -27,6 +27,11 @@ Seven switches, all on by default (ErrorRepeatCap defaults to 10):
 - `ErrorRepeatCap`: at most this many errors a second per error site (the engine's error site and the script function)
   are built and logged; the rest are counted but not logged, and once a second the site logs `Papyrus Improvements NG:
   suppressed <n> repeats of the last error at <site>`. 0 turns it off.
+- `OffThreadLog`: Papyrus log lines are written by the plugin's own thread; the script thread that logs one only copies
+  it into a queue of `LogQueueKB` (default 1024, 64 to 16384). A line reaches Papyrus.0.log up to about 10 ms later and
+  is stamped then. When the queue is full the line is dropped, and the log later says how many were.
+- `DumpStackCap` (default 500, 1 to 5000): with `NoStackDumps=0`, a stack dump writes at most this many stacks, then logs
+  `Papyrus Improvements NG: stack dump wrote <n> stacks, skipped <m> (DumpStackCap=<cap>) in <t> ms`.
 
 The game's code is patched with a single write, so no thread can run a half-written patch.
 
@@ -48,6 +53,9 @@ TaskletRegistrations=1
 TaskletActorReads=1
 ErrorSkipFormat=1
 ErrorRepeatCap=10
+OffThreadLog=1
+LogQueueKB=1024
+DumpStackCap=500
 ```
 
 The log, `PapyrusImprovementsNG.log`, is written beside the DLL: what was installed, then one counts line a minute.
@@ -65,6 +73,7 @@ The log, `PapyrusImprovementsNG.log`, is written beside the DLL: what was instal
 - A game function another plugin has already hooked is skipped, with a log line. No known mod hooks the ones used here.
 - ErrorRepeatCap: the suppressed count of a site's last second is logged only when that site errors again; more than
   256 sites at once share slots and evict each other (counts restart).
+- OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
 
 ## Build
 

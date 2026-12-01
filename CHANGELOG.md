@@ -10,6 +10,8 @@
   TaskletNatives=0 no longer turns it off.
 - New TaskletActorReads (on): ten actor and inventory reads run at once; ForceRefTo, Clear and AddForms then wait a
   slice, so nothing writes that data during a read.
+- New OffThreadLog (on): Papyrus log lines are written by the plugin's own thread from a queue of LogQueueKB (1024).
+- New DumpStackCap (500): with NoStackDumps=0, a stack dump writes at most this many stacks and logs how many it skipped.
 
 ## 0.4.0
 

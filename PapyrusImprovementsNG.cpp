@@ -2,8 +2,8 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside
-// the DLL.
+// TaskletActorReads, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap).
+// Log: PapyrusImprovementsNG.log beside the DLL.
 #define NOMINMAX
 #include <windows.h>
 #include <intrin.h>
@@ -23,6 +23,9 @@ volatile LONG64 g_rollCalls = 0, g_rollTicks = 0;  // the rollover's extra slice
 int g_marks = 0;                                   // the tasklet natives marked
 int g_unmarks = 0;                                 // the natives unmarked (TaskletActorReads' writers)
 volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unformatted (nothing reads them), dropped (cap)
+volatile LONG64 g_queued = 0, g_written = 0, g_logDropped = 0, g_maxUsed = 0;  // OffThreadLog's entries, ring bytes
+volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              // DumpStackCap's
+volatile double g_dumpMsMax = 0;                                                 // written by the dumping thread only
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
 void Line(const char* fmt, ...) {
@@ -41,12 +44,14 @@ void Line(const char* fmt, ...) {
 
 template <class T> T Read(uintptr_t p) { return *reinterpret_cast<volatile T*>(p); }
 
-// Once a minute: the rollover's extra slices and the error levers' counts.
+// Once a minute: the rollover's extra slices, the error levers', the log queue's and the stack dumps' counts.
 DWORD WINAPI CountsLoop(void*) {
     for (;;) {
         Sleep(60000);
-        Line("slices rollover=%lld us=%.0f; errors unformatted=%lld dropped=%lld", g_rollCalls,
-             g_rollTicks * g_msPerTick * 1000, g_unformatted, g_dropped);
+        Line("slices rollover=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log queued=%lld written=%lld "
+             "dropped=%lld max_kb=%u; dumps=%lld stacks=%lld skipped=%lld dump_ms_max=%.1f", g_rollCalls,
+             g_rollTicks * g_msPerTick * 1000, g_unformatted, g_dropped, g_queued, g_written, g_logDropped,
+             static_cast<unsigned>(g_maxUsed / 1024), g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax);
     }
 }
 
@@ -299,6 +304,139 @@ void InstallErrorLevers(bool skip, uint32_t cap) {
     Line(skip ? "ErrorSkipFormat=1: installed (formatter 0142EB00 hooked%s)" : "ErrorSkipFormat=0: left (formatter 0142EB00 hooked%s for the cap)", why);
 }
 
+// --- the Papyrus log off the script threads (OffThreadLog) ----------------------------------------------------------
+// The post's write, SkyrimScript::Logger::PostErrorImpl 009A43D0 (logger, text; ID 53551), stamps, formats and writes
+// the line under the log's mutex. Its detour copies the line into one byte ring and returns; one PIN thread writes the
+// entries in order through the game's own PostErrorImpl. The count and the LogEvent fan-out stay on the caller's thread.
+// No producer waits: a full ring drops the line, and the next one with space first queues a line saying how many.
+// Queued entries are lost on a crash or quit (SKSE64 sends no quit message, so nothing drains them).
+using WriteFn = void (*)(uintptr_t, const char*);
+WriteFn g_write = nullptr;
+struct Entry { uint32_t len, kind; uintptr_t logger; };  // then the text with its NUL; len a multiple of 8
+enum : uint32_t { kLine, kWrap };                        // kWrap: the ring's tail is unused, the next entry is at 0
+uint8_t* g_ring = nullptr;
+uint32_t g_ringSize = 0;
+volatile LONG g_ringLock = 0;
+volatile LONG64 g_head = 0, g_tail = 0;  // bytes ever queued (under the lock) and freed (by the log thread)
+LONG64 g_dropsNoted = 0;                 // under the lock: the drops a queued line has reported
+
+// Under the lock: one entry, or false when it does not fit.
+bool Put(uintptr_t logger, const char* text, size_t n) {
+    const uint32_t len = static_cast<uint32_t>(sizeof(Entry) + n + 8) & ~7u;
+    const uint64_t head = g_head, pos = head % g_ringSize, pad = pos + len > g_ringSize ? g_ringSize - pos : 0;
+    const uint64_t used = head - g_tail + pad + len;
+    if (used > g_ringSize) return false;
+    if (pad) {  // pos and pad are multiples of 8: room for len and kind
+        auto* w = reinterpret_cast<Entry*>(g_ring + pos);
+        w->len = static_cast<uint32_t>(pad);
+        w->kind = kWrap;
+    }
+    auto* e = reinterpret_cast<Entry*>(g_ring + (pad ? 0 : pos));
+    *e = {len, kLine, logger};
+    memcpy(e + 1, text, n + 1);
+    if (static_cast<LONG64>(used) > g_maxUsed) g_maxUsed = used;
+    InterlockedExchange64(&g_head, static_cast<LONG64>(head + pad + len));  // publishes the entry
+    InterlockedIncrement64(&g_queued);
+    return true;
+}
+
+void Enqueue(uintptr_t logger, const char* text) {
+    if (!Read<uint8_t>(g_exe + 0x2019438)) return;  // bEnableLogging off: as the game
+    const size_t n = strlen(text);
+    if (n + sizeof(Entry) + 8 > g_ringSize / 4) return void(InterlockedIncrement64(&g_logDropped));
+    while (InterlockedExchange(&g_ringLock, 1)) YieldProcessor();
+    bool ok = true;
+    if (const LONG64 lost = g_logDropped - g_dropsNoted) {
+        char b[160];
+        const int m = snprintf(b, sizeof b, "Papyrus Improvements NG: %lld log lines dropped (log queue full, LogQueueKB=%u)",
+                               lost, g_ringSize / 1024);
+        if ((ok = Put(logger, b, static_cast<size_t>(m)))) g_dropsNoted += lost;
+    }
+    if (!ok || !Put(logger, text, n)) InterlockedIncrement64(&g_logDropped);
+    InterlockedExchange(&g_ringLock, 0);
+}
+
+DWORD WINAPI LogLoop(void*) {
+    for (;;) {
+        const uint64_t head = g_head;
+        uint64_t tail = g_tail;
+        if (tail == head) Sleep(10);
+        for (; tail != head; InterlockedExchange64(&g_tail, static_cast<LONG64>(tail))) {
+            const auto* e = reinterpret_cast<const Entry*>(g_ring + tail % g_ringSize);
+            if (e->kind == kLine) g_write(e->logger, reinterpret_cast<const char*>(e + 1)), InterlockedIncrement64(&g_written);
+            tail += e->len;
+        }
+    }
+}
+
+// PostErrorImpl's prologue 40 57 48 83 EC 40 (push rdi; sub rsp,0x40) moves whole to the trampoline.
+void InstallOffThreadLog(uint32_t kb) {
+    if (!Read<uint8_t>(g_exe + 0x2019438)) return void(Line("OffThreadLog: bEnableLogging=0, left"));
+    kb = kb < 64 ? 64 : kb > 16384 ? 16384 : kb;
+    g_ringSize = kb * 1024;
+    g_ring = static_cast<uint8_t*>(VirtualAlloc(nullptr, g_ringSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    const HANDLE t = g_ring ? CreateThread(nullptr, 0, &LogLoop, nullptr, CREATE_SUSPENDED, nullptr) : nullptr;
+    if (!t) return void(Line("OffThreadLog: no memory or thread for LogQueueKB=%u, left", kb));
+    char why[48] = "";
+    if (!Detour(0x9A43D0, "\x40\x57\x48\x83\xEC\x40", 6, reinterpret_cast<void*>(&Enqueue), reinterpret_cast<void**>(&g_write), why))
+        Line("OffThreadLog: skipped, PostErrorImpl 009A43D0 starts%s", why);  // the thread stays suspended
+    else ResumeThread(t), Line("OffThreadLog: installed (PostErrorImpl 009A43D0 hooked, LogQueueKB=%u)", kb);
+    CloseHandle(t);
+}
+
+// --- the stack dump, bounded (DumpStackCap) -------------------------------------------------------------------------
+// The overstress dump calls the debug interface's slot 1, 0144CF90 (this; ID 104844), which walks every stack and calls
+// 01434160 (stack, frame list, logger; ID 104492) or 01433C60 (stack, logger; ID 104491) per stack. After the cap the
+// per-stack calls return without writing; no caller reads their rax (0144CF90 and its 01457060, read from the disasm).
+// Both are called only from inside 0144CF90, so its count per thread restarts there.
+using DumpFn = void (*)(uintptr_t);
+using StackFn = void (*)(uintptr_t, uintptr_t, uintptr_t);
+using StackVarsFn = void (*)(uintptr_t, uintptr_t);
+DumpFn g_dump = nullptr;
+StackFn g_stack = nullptr;
+StackVarsFn g_stackVars = nullptr;
+uint32_t g_dumpCap = 0;
+thread_local uint32_t t_stacks = 0, t_skipped = 0;
+
+bool StackAdmit() {
+    if (t_stacks < g_dumpCap) return ++t_stacks, true;
+    return ++t_skipped, false;
+}
+void Stack(uintptr_t s, uintptr_t f, uintptr_t l) { if (StackAdmit()) g_stack(s, f, l); }
+void StackVars(uintptr_t s, uintptr_t l) { if (StackAdmit()) g_stackVars(s, l); }
+
+void Dump(uintptr_t self) {
+    t_stacks = t_skipped = 0;
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    g_dump(self);
+    QueryPerformanceCounter(&t1);
+    const double ms = (t1.QuadPart - t0.QuadPart) * g_msPerTick;
+    InterlockedIncrement64(&g_dumps);
+    InterlockedAdd64(&g_dumpStacks, t_stacks);
+    InterlockedAdd64(&g_dumpSkipped, t_skipped);
+    if (ms > g_dumpMsMax) g_dumpMsMax = ms;
+    char b[160];
+    snprintf(b, sizeof b, "Papyrus Improvements NG: stack dump wrote %u stacks, skipped %u (DumpStackCap=%u) in %.1f ms",
+             t_stacks, t_skipped, g_dumpCap, ms);
+    reinterpret_cast<PostFn>(g_exe + 0x142DD80)(Read<uintptr_t>(self + 0x60), b, 0);  // the logger the dump writes to
+}
+
+// Prologues: 0144CF90 40 55 53 56 57 (push rbp/rbx/rsi/rdi), 01434160 48 8B C4 55 57 (mov rax,rsp moves whole, as for
+// the formatter), 01433C60 48 89 54 24 10 (mov [rsp+10],rdx). A per-stack hook that fails leaves that kind uncapped.
+void InstallDumpCap(uint32_t cap) {
+    g_dumpCap = cap < 1 ? 1 : cap > 5000 ? 5000 : cap;
+    char why[48] = "";
+    auto o = [](auto& p) { return reinterpret_cast<void**>(&p); };
+    if (!Detour(0x144CF90, "\x40\x55\x53\x56\x57", 5, reinterpret_cast<void*>(&Dump), o(g_dump), why))
+        return void(Line("DumpStackCap=%u: skipped, the dump 0144CF90 starts%s", g_dumpCap, why));
+    if (!Detour(0x1434160, "\x48\x8B\xC4\x55\x57", 5, reinterpret_cast<void*>(&Stack), o(g_stack), why))
+        Line("DumpStackCap: 01434160 starts%s, its stacks uncapped", why);
+    if (!Detour(0x1433C60, "\x48\x89\x54\x24\x10", 5, reinterpret_cast<void*>(&StackVars), o(g_stackVars), why))
+        Line("DumpStackCap: 01433C60 starts%s, its stacks uncapped", why);
+    Line("DumpStackCap=%u: installed (dump 0144CF90 hooked)", g_dumpCap);
+}
+
 // Runs once both the VM (SKSE's Papyrus callback) and kDataLoaded have been seen, on the thread of the later one.
 void Install() {
     if (!g_vm || !g_dataLoaded || g_installed) return;
@@ -315,10 +453,14 @@ void Install() {
                actorReads = on("TaskletActorReads", 1), rollover = on("Rollover", 1);
     Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d Rollover=%d", tasklets, registrations,
          actorReads, rollover);
-    if (on("NoStackDumps", 1)) NoStackDumps();
+    const bool noDumps = on("NoStackDumps", 1);
+    if (noDumps) NoStackDumps();
     else Line("NoStackDumps=0: left");
     InstallErrorLevers(on("ErrorSkipFormat", 1),
                        GetPrivateProfileIntA("PapyrusImprovementsNG", "ErrorRepeatCap", 10, ini));
+    if (on("OffThreadLog", 1)) InstallOffThreadLog(GetPrivateProfileIntA("PapyrusImprovementsNG", "LogQueueKB", 1024, ini));
+    else Line("OffThreadLog=0: left");
+    if (!noDumps) InstallDumpCap(GetPrivateProfileIntA("PapyrusImprovementsNG", "DumpStackCap", 500, ini));
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     const auto mark = [&](const auto& table, bool callable) {
         for (const auto& n : table) reinterpret_cast<Mark>(vt[25])(g_vm, n[0], "", n[1], callable);
