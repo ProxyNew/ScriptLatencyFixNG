@@ -2,31 +2,41 @@
 
 ## Unreleased
 
-- New FastMode (on): one switch over every Tasklet* switch, Papyrus Improvements NG's own fast mode in place of
-  Papyrus Tweaks' bSpeedUpNativeCalls; beside that setting it is off.
+Defaults as measured together in one build (proof jobs 1078, 1079, 1082, 1083, 1084): FastMode on, every Tasklet*
+switch on except TaskletFunctors, ExtraRounds 1, Rollover on, NoStackDumps on, ErrorSkipFormat on, ErrorRepeatCap 10,
+OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
+
+- New FastMode (on): one switch over every Tasklet* switch and ExtraRounds, Papyrus Improvements NG's own fast mode in
+  place of Papyrus Tweaks' bSpeedUpNativeCalls. Beside that setting (its jmp at 0144E98D) FastMode is off and the log
+  says so: the marks there were no-ops or overrode its exclusions, which made self-paced script loops outrun the VM's
+  budget.
 - New TaskletParity (on, with TaskletActorReads): eleven reads Papyrus Tweaks' fast mode runs at once run at once here
   too (Cell.IsAttached, GetBaseObject, FormList.GetSize, HasForm, Actor.IsEquipped, GetActorValueMax,
   GetEquippedWeapon, HasMagicEffectWithKeyword, Game.FindClosestActor and the two Find...OfAnyTypeInList).
 - New ExtraRounds (1, range 0 to 3, under FastMode): while calls wait and the script update stayed within its budget,
   up to that many more rounds of the message slice, the resume share and the tasklets run in the same frame on the VM
   update job's own thread. The counts line adds `rounds extra=`.
-- Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) the six tasklet switches are off: their marks there
-  were no-ops or overrode its exclusions, which made self-paced script loops outrun the VM's budget.
-- TaskletNatives also covers Quest.IsStageDone, GetCurrentStageID, IsRunning, IsCompleted and Utility.RandomFloat,
-  RandomInt, GetCurrentGameTime (the same bodies on 1.5.97, 1.6.640, 1.6.1170, 1.7.104; VR by name).
+- TaskletNatives also covers Quest.IsStageDone, GetCurrentStageID, IsRunning, IsCompleted, IsStopping and
+  Utility.RandomFloat, RandomInt, GetCurrentGameTime (the same bodies on 1.5.97, 1.6.640, 1.6.1170, 1.7.104; VR by
+  name).
 - TaskletNatives also covers Actor.IsDead, IsWeaponDrawn, GetCombatTarget and ObjectReference.GetCurrentLocation,
   GetLinkedRef, GetAngleX/Y/Z.
 - New TaskletRegistrations (on): RegisterForSingleUpdate on effects and forms registers at once, as on aliases;
   TaskletNatives=0 no longer turns it off.
 - New TaskletActorReads (on): ten actor and inventory reads run at once; ForceRefTo, Clear and AddForms then wait a
   slice, so nothing writes that data during a read.
-- TaskletNatives also covers Quest.IsStopping.
 - New TaskletLatent (on): Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and
   effects start their wait or registration at once instead of a slice later.
 - New TaskletFunctors (off): ObjectReference.MoveTo, SetPosition and SetAngle queue their change at once instead of a
   slice later.
 - New TaskletCheapReads (on): Location.IsChild, Weather.GetClassification, Actor.IsCommandedActor, GetSleepState,
   ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation, Package.GetTemplate and Cell.IsInterior run at once.
+- New OffThreadLog (on): Papyrus log lines are written by the plugin's own thread from a queue of LogQueueKB (2048).
+- New DumpStackCap (500): with NoStackDumps=0, a stack dump writes at most this many stacks and logs how many it skipped.
+- ErrorRepeatCap's site lock and the log queue's lock yield the core after 64 spins.
+- NoStackDumps says "already off" when Papyrus Tweaks (iStackDumpTimeoutMS=0) has already removed the dump.
+- The log is written to Documents\My Games\<game>\SKSE beside SKSE's own log (beside the DLL when that folder is
+  missing).
 
 ## 0.4.0
 
