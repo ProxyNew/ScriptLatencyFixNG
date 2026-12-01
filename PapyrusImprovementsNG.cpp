@@ -97,6 +97,13 @@ void Unlock(uintptr_t at) {
     InterlockedCompareExchange(&l[1], 0, 1);
 }
 
+// Takes a spin flag: pause-spins, then yields the core, so a holder preempted on it gets to run and let go.
+void Acquire(volatile LONG* flag) {
+    for (int n = 0; InterlockedExchange(flag, 1); ++n)
+        if (n < 64) YieldProcessor();
+        else if (!SwitchToThread()) Sleep(0);
+}
+
 // Swaps VM vtable slot s for fn; prev gets what it held. False: it changed while swapping.
 bool Swap(uintptr_t* vt, int s, void* fn, uintptr_t& prev) {
     prev = vt[s];
@@ -202,7 +209,7 @@ void CountOnly(uintptr_t logger, uint32_t sev) {
 bool Admit(uintptr_t key, uintptr_t site, uintptr_t logger) {
     Site& s = g_sites[(key * 0x9E3779B97F4A7C15ull) >> 56];
     const uint32_t now = static_cast<uint32_t>(GetTickCount64() / 1000);
-    while (InterlockedExchange(&s.lock, 1)) YieldProcessor();
+    Acquire(&s.lock);
     if (s.key != key) s.key = key, s.second = now, s.posted = s.dropped = 0;
     uint32_t dropped = 0;
     if (s.second != now) dropped = s.dropped, s.second = now, s.posted = s.dropped = 0;
