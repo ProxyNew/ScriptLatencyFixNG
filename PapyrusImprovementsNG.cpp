@@ -312,7 +312,7 @@ void Install() {
     snprintf(ini, sizeof ini, "%sPapyrusImprovementsNG.ini", g_dir);
     const auto on = [&](const char* k, int d) { return GetPrivateProfileIntA("PapyrusImprovementsNG", k, d, ini) != 0; };
     const bool tasklets = on("TaskletNatives", 1), registrations = on("TaskletRegistrations", 1),
-               actorReads = on("TaskletActorReads", 0), rollover = on("Rollover", 1);
+               actorReads = on("TaskletActorReads", 1), rollover = on("Rollover", 1);
     Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d Rollover=%d", tasklets, registrations,
          actorReads, rollover);
     if (on("NoStackDumps", 1)) NoStackDumps();

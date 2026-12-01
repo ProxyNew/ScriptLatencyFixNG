@@ -8,7 +8,7 @@
   GetLinkedRef, GetAngleX/Y/Z.
 - New TaskletRegistrations (on): RegisterForSingleUpdate on effects and forms registers at once, as on aliases;
   TaskletNatives=0 no longer turns it off.
-- New TaskletActorReads (off): ten actor and inventory reads run at once; ForceRefTo, Clear and AddForms then wait a
+- New TaskletActorReads (on): ten actor and inventory reads run at once; ForceRefTo, Clear and AddForms then wait a
   slice, so nothing writes that data during a read.
 
 ## 0.4.0
