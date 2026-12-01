@@ -2,8 +2,8 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, TaskletFunctors, TaskletCheapReads, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap). Log:
-// PapyrusImprovementsNG.log beside the DLL.
+// TaskletActorReads, TaskletFunctors, TaskletCheapReads, TaskletGraph, Rollover, NoStackDumps, ErrorSkipFormat,
+// ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside the DLL.
 #define NOMINMAX
 #include <windows.h>
 #include <intrin.h>
@@ -94,6 +94,8 @@ constexpr const char* kCheapReads[][2] = {{"Location", "IsChild"}, {"Weather", "
                                           {"ObjectReference", "GetParentCell"}, {"ObjectReference", "GetWorldSpace"},
                                           {"ObjectReference", "GetEditorLocation"}, {"Package", "GetTemplate"},
                                           {"Cell", "IsInterior"}};
+// The graph variable write 00A303B0 -> 0054B7D0 -> 0054D880 holds the graph manager's mutex (+0xA0) over the write.
+constexpr const char* kGraph[][2] = {{"ObjectReference", "SetAnimationVariableFloat"}};
 
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
@@ -328,9 +330,9 @@ void Install() {
     const auto on = [&](const char* k, int d) { return GetPrivateProfileIntA("PapyrusImprovementsNG", k, d, ini) != 0; };
     const bool tasklets = on("TaskletNatives", 1), registrations = on("TaskletRegistrations", 1),
                actorReads = on("TaskletActorReads", 1), functors = on("TaskletFunctors", 0),
-               cheapReads = on("TaskletCheapReads", 1), rollover = on("Rollover", 1);
+               cheapReads = on("TaskletCheapReads", 1), graph = on("TaskletGraph", 0), rollover = on("Rollover", 1);
     Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletFunctors=%d TaskletCheapReads=%d "
-         "Rollover=%d", tasklets, registrations, actorReads, functors, cheapReads, rollover);
+         "TaskletGraph=%d Rollover=%d", tasklets, registrations, actorReads, functors, cheapReads, graph, rollover);
     if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
     InstallErrorLevers(on("ErrorSkipFormat", 1),
@@ -345,6 +347,7 @@ void Install() {
     if (registrations) mark(kRegister, true);
     if (functors) mark(kFunctors, true);
     if (cheapReads) mark(kCheapReads, true);
+    if (graph) mark(kGraph, true);
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);

@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Nine switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCap defaults to 10):
+Ten switches; TaskletFunctors and TaskletGraph are off by default, the rest are on (ErrorRepeatCap defaults to 10):
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
@@ -28,6 +28,8 @@ Nine switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCa
 - `TaskletCheapReads`: nine reads of one stored value (Location.IsChild, Weather.GetClassification,
   Actor.IsCommandedActor, GetSleepState, ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation,
   Package.GetTemplate, Cell.IsInterior) run at once.
+- `TaskletGraph` (off): ObjectReference.SetAnimationVariableFloat runs at once; the game writes the variable under the
+  animation graph's own lock.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
   off and no log listener is registered). The error is still counted and posted, with an empty text.
 - `ErrorRepeatCap`: at most this many errors a second per error site (the engine's error site and the script function)
@@ -54,6 +56,7 @@ TaskletRegistrations=1
 TaskletActorReads=1
 TaskletFunctors=0
 TaskletCheapReads=1
+TaskletGraph=0
 ErrorSkipFormat=1
 ErrorRepeatCap=10
 ```

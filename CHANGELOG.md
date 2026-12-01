@@ -14,6 +14,7 @@
   once instead of a slice later.
 - New TaskletCheapReads (on): Location.IsChild, Weather.GetClassification, Actor.IsCommandedActor, GetSleepState,
   ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation, Package.GetTemplate and Cell.IsInterior run at once.
+- New TaskletGraph (off): ObjectReference.SetAnimationVariableFloat runs at once.
 
 ## 0.4.0
 
