@@ -6,8 +6,8 @@
   RandomInt, GetCurrentGameTime (the same bodies on 1.5.97, 1.6.640, 1.6.1170, 1.7.104; VR by name).
 - TaskletNatives also covers Actor.IsDead, IsWeaponDrawn, GetCombatTarget and ObjectReference.GetCurrentLocation,
   GetLinkedRef, GetAngleX/Y/Z.
-- New TaskletRegistrations (on): RegisterForSingleUpdate and RegisterForAnimationEvent on effects and forms register at
-  once, as on aliases.
+- New TaskletRegistrations (on): RegisterForSingleUpdate on effects and forms registers at once, as on aliases;
+  TaskletNatives=0 no longer turns it off.
 - New TaskletActorReads (off): ten actor and inventory reads run at once; ForceRefTo, Clear and AddForms then wait a
   slice, so nothing writes that data during a read.
 

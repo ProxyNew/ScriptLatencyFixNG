@@ -16,8 +16,8 @@ Seven switches, all on by default but TaskletActorReads (ErrorRepeatCap defaults
   ObjectReference.Is3DLoaded, GetDistance, GetPositionX/Y/Z, Quest.IsStageDone, GetCurrentStageID, IsRunning,
   IsCompleted, Utility.RandomFloat, RandomInt, GetCurrentGameTime, Actor.IsDead, IsWeaponDrawn, GetCombatTarget,
   ObjectReference.GetCurrentLocation, GetLinkedRef, GetAngleX/Y/Z) run straight away instead of waiting for a later slice.
-- `TaskletRegistrations`: RegisterForSingleUpdate and RegisterForAnimationEvent on effects and forms register at once,
-  as on aliases.
+- `TaskletRegistrations`: RegisterForSingleUpdate on effects and forms registers at once, as on aliases. It has its own
+  switch: TaskletNatives=0, which in 0.4.0 left every function waiting, no longer turns this off.
 - `TaskletActorReads` (off): ten actor and inventory reads (Actor.IsInCombat, GetActorValue, GetActorValuePercentage,
   IsInFaction, GetFactionRank, IsHostileToActor, IsSneaking, ObjectReference.GetItemCount, Form.HasKeyword,
   FormList.GetAt) run at once; ReferenceAlias.ForceRefTo, Clear and FormList.AddForms then wait a slice, so nothing

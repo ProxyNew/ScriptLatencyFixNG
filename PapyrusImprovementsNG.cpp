@@ -41,12 +41,12 @@ void Line(const char* fmt, ...) {
 
 template <class T> T Read(uintptr_t p) { return *reinterpret_cast<volatile T*>(p); }
 
-// Once a minute: the rollover's extra slices and the tasklet natives marked.
+// Once a minute: the rollover's extra slices and the error levers' counts.
 DWORD WINAPI CountsLoop(void*) {
     for (;;) {
         Sleep(60000);
-        Line("slices rollover=%lld us=%.0f; tasklet natives marked=%d unmarked=%d; errors unformatted=%lld dropped=%lld",
-             g_rollCalls, g_rollTicks * g_msPerTick * 1000, g_marks, g_unmarks, g_unformatted, g_dropped);
+        Line("slices rollover=%lld us=%.0f; errors unformatted=%lld dropped=%lld", g_rollCalls,
+             g_rollTicks * g_msPerTick * 1000, g_unformatted, g_dropped);
     }
 }
 
@@ -69,9 +69,10 @@ constexpr const char* kTasklet[][2] = {{"Game", "GetPlayer"}, {"Utility", "GetCu
                                        {"Actor", "GetCombatTarget"}, {"ObjectReference", "GetCurrentLocation"},
                                        {"ObjectReference", "GetLinkedRef"}, {"ObjectReference", "GetAngleX"},
                                        {"ObjectReference", "GetAngleY"}, {"ObjectReference", "GetAngleZ"}};
-// The bodies of Alias.RegisterForSingleUpdate/RegisterForAnimationEvent, which the game itself marks.
-constexpr const char* kRegister[][2] = {{"ActiveMagicEffect", "RegisterForSingleUpdate"}, {"Form", "RegisterForSingleUpdate"},
-                                        {"ActiveMagicEffect", "RegisterForAnimationEvent"}, {"Form", "RegisterForAnimationEvent"}};
+// The body of Alias.RegisterForSingleUpdate, which the game itself marks: 009C1950 inserts under vm+0x714.
+// Not RegisterForAnimationEvent: 00997B30 finds and inserts in the reference's callback hash map (00999DF0, 00999010,
+// 00999A30) after releasing the registry lock, so two inline calls on one reference would race one unlocked insert.
+constexpr const char* kRegister[][2] = {{"ActiveMagicEffect", "RegisterForSingleUpdate"}, {"Form", "RegisterForSingleUpdate"}};
 // The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data.
 constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"}};
 constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "GetActorValuePercentage"},
@@ -314,9 +315,9 @@ void Install() {
                actorReads = on("TaskletActorReads", 0), rollover = on("Rollover", 1);
     Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d Rollover=%d", tasklets, registrations,
          actorReads, rollover);
-    if (GetPrivateProfileIntA("PapyrusImprovementsNG", "NoStackDumps", 1, ini) != 0) NoStackDumps();
+    if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
-    InstallErrorLevers(GetPrivateProfileIntA("PapyrusImprovementsNG", "ErrorSkipFormat", 1, ini) != 0,
+    InstallErrorLevers(on("ErrorSkipFormat", 1),
                        GetPrivateProfileIntA("PapyrusImprovementsNG", "ErrorRepeatCap", 10, ini));
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     const auto mark = [&](const auto& table, bool callable) {
