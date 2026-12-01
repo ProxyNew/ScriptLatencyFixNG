@@ -22,6 +22,10 @@ Seven switches, all on by default (ErrorRepeatCap defaults to 10):
   IsInFaction, GetFactionRank, IsHostileToActor, IsSneaking, ObjectReference.GetItemCount, Form.HasKeyword,
   FormList.GetAt) run at once; ReferenceAlias.ForceRefTo, Clear and FormList.AddForms then wait a slice, so nothing
   writes that data during a read.
+- Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), the three tasklet switches are off and the
+  log says so. Papyrus Tweaks already runs these functions at once, and the ones it leaves waiting on purpose (Quest,
+  Utility, RegisterForSingleUpdate) pace scripts that loop on them, which then run more often than the engine's script
+  budget allows.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
   off and no log listener is registered). The error is still counted and posted, with an empty text.
 - `ErrorRepeatCap`: at most this many errors a second per error site (the engine's error site and the script function)

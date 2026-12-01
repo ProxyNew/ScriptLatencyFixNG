@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) TaskletNatives, TaskletRegistrations and
+  TaskletActorReads are off: their marks there were no-ops or overrode its exclusions, which made self-paced script
+  loops outrun the VM's budget.
 - TaskletNatives also covers Quest.IsStageDone, GetCurrentStageID, IsRunning, IsCompleted and Utility.RandomFloat,
   RandomInt, GetCurrentGameTime (the same bodies on 1.5.97, 1.6.640, 1.6.1170, 1.7.104; VR by name).
 - TaskletNatives also covers Actor.IsDead, IsWeaponDrawn, GetCombatTarget and ObjectReference.GetCurrentLocation,
