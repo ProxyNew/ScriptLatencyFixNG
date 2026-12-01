@@ -10,6 +10,8 @@
   TaskletNatives=0 no longer turns it off.
 - New TaskletActorReads (on): ten actor and inventory reads run at once; ForceRefTo, Clear and AddForms then wait a
   slice, so nothing writes that data during a read.
+- New TaskletFunctors (off): ObjectReference.MoveTo, SetPosition, SetAngle and Actor.RemoveSpell queue their change at
+  once instead of a slice later.
 
 ## 0.4.0
 

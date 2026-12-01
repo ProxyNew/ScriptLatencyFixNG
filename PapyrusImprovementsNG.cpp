@@ -2,8 +2,8 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside
-// the DLL.
+// TaskletActorReads, TaskletFunctors, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap). Log:
+// PapyrusImprovementsNG.log beside the DLL.
 #define NOMINMAX
 #include <windows.h>
 #include <intrin.h>
@@ -79,6 +79,12 @@ constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "Ge
                                           {"Actor", "GetActorValue"}, {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
                                           {"Actor", "IsHostileToActor"}, {"Actor", "IsSneaking"},
                                           {"ObjectReference", "GetItemCount"}, {"Form", "HasKeyword"}, {"FormList", "GetAt"}};
+// Writers that only check the reference and hand the change on, as the game's own marked AddItem and Enable do: MoveTo,
+// SetPosition and SetAngle queue their functor through QueuePostRenderCall and return latent; RemoveSpell queues it on
+// the task queue (TaskQueueInterface::QueueRemoveSpell). Not MoveToNode: it walks the target's 3D (vfunc +0x380, then
+// +0x150 by name) holding no reference, which a tasklet could read while the 3D is released.
+constexpr const char* kFunctors[][2] = {{"ObjectReference", "MoveTo"}, {"ObjectReference", "SetPosition"},
+                                        {"ObjectReference", "SetAngle"}, {"Actor", "RemoveSpell"}};
 
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
@@ -312,9 +318,9 @@ void Install() {
     snprintf(ini, sizeof ini, "%sPapyrusImprovementsNG.ini", g_dir);
     const auto on = [&](const char* k, int d) { return GetPrivateProfileIntA("PapyrusImprovementsNG", k, d, ini) != 0; };
     const bool tasklets = on("TaskletNatives", 1), registrations = on("TaskletRegistrations", 1),
-               actorReads = on("TaskletActorReads", 1), rollover = on("Rollover", 1);
-    Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d Rollover=%d", tasklets, registrations,
-         actorReads, rollover);
+               actorReads = on("TaskletActorReads", 1), functors = on("TaskletFunctors", 0), rollover = on("Rollover", 1);
+    Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletFunctors=%d Rollover=%d", tasklets,
+         registrations, actorReads, functors, rollover);
     if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
     InstallErrorLevers(on("ErrorSkipFormat", 1),
@@ -327,6 +333,7 @@ void Install() {
     if (actorReads) mark(kSerial, false), mark(kActorReads, true);  // writers first
     if (tasklets) mark(kTasklet, true);
     if (registrations) mark(kRegister, true);
+    if (functors) mark(kFunctors, true);
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
