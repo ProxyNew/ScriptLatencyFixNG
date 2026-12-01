@@ -24,8 +24,7 @@ char g_dir[MAX_PATH];                              // the DLL's folder, with the
 double g_msPerTick = 0;                            // QueryPerformanceCounter's
 volatile LONG64 g_rollCalls = 0, g_rollTicks = 0;  // the rollover's extra slices and their time
 volatile LONG64 g_extraRounds = 0, g_extraTicks = 0;  // ExtraRounds' rounds and their time
-volatile LONG g_rounds = 0;                        // extra rounds a frame may run: ExtraRounds under FastMode
-LONG g_roundsIni = 0;                              // ExtraRounds (0..3) once the job slot is swapped, else 0
+volatile LONG g_rounds = 0;  // extra rounds a frame may run: ExtraRounds (0..3) once the job slot is swapped, under FastMode
 int g_marks = 0;                                   // the tasklet natives marked
 int g_unmarks = 0;                                 // the natives unmarked (TaskletActorReads' writers)
 volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unformatted (nothing reads them), dropped (cap)
@@ -218,7 +217,7 @@ bool Round(uintptr_t vm, float ms) {
     if (!ran) return false;
     const uintptr_t list = Read<uintptr_t>(g_exe + 0x3177150);
     reinterpret_cast<void (*)(uintptr_t, uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(vm) + 0x90))(vm, list);
-    reinterpret_cast<void (*)(uintptr_t, void*)>(g_exe + 0xCF67F0)(list, nullptr);
+    reinterpret_cast<void (*)(uintptr_t, void*, bool)>(g_exe + 0xCF67F0)(list, nullptr, false);  // as 006D2D4C: r8d 0
     reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCF6810)(list);
     reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCF68A0)(list);
     return true;
@@ -458,7 +457,9 @@ void Install() {
     else if (vt[4] != g_exe + 0x1444210) Line("rollover off: slot 4 is not the game's VM::Update (an earlier swap)");
     else Line("rollover: slot 4 %s", Swap(vt, 4, reinterpret_cast<void*>(&RolloverUpdate), prev)
                                          ? "swapped" : "changed while swapping, not swapped");
-    InterlockedExchange(&g_rounds, fast ? g_roundsIni : 0);  // after g_msPerTick, which RoundsJob reads
+    const UINT rounds = Ini("ExtraRounds", 1);  // set after g_msPerTick, which RoundsJob reads
+    const bool swapped = Read<uintptr_t>(g_exe + 0x2011A90) == reinterpret_cast<uintptr_t>(&RoundsJob);
+    InterlockedExchange(&g_rounds, fast && swapped ? (rounds > 3 ? 3 : static_cast<LONG>(rounds)) : 0);
     Line("ExtraRounds=%ld", g_rounds);
     if (const HANDLE t = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr)) CloseHandle(t);
 }
@@ -521,7 +522,6 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     if (!rounds) Line("ExtraRounds=0: the VM update job left as it is");
     else if (*slot != g_exe + 0x6D2CD0) Line("ExtraRounds off: the job slot 02011A90 is not the game's VM update job");
     else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("ExtraRounds off: the job slot changed");
-    else g_roundsIni = rounds > 3 ? 3 : static_cast<LONG>(rounds);
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {
