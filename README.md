@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Five switches, all on by default (ErrorRepeatCap defaults to 10):
+Seven switches, all on by default (ErrorRepeatCap defaults to 10):
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
@@ -13,7 +13,15 @@ Five switches, all on by default (ErrorRepeatCap defaults to 10):
 - `Rollover`: the engine's message slice (latent functions returning to their scripts) also gets the frame time the
   engine's other script work left unused.
 - `TaskletNatives`: a few read-only functions (Game.GetPlayer, Utility.GetCurrentRealTime, Weather.GetCurrentWeather,
-  ObjectReference.Is3DLoaded, GetDistance, GetPositionX/Y/Z) run straight away instead of waiting for a later slice.
+  ObjectReference.Is3DLoaded, GetDistance, GetPositionX/Y/Z, Quest.IsStageDone, GetCurrentStageID, IsRunning,
+  IsCompleted, Utility.RandomFloat, RandomInt, GetCurrentGameTime, Actor.IsDead, IsWeaponDrawn, GetCombatTarget,
+  ObjectReference.GetCurrentLocation, GetLinkedRef, GetAngleX/Y/Z) run straight away instead of waiting for a later slice.
+- `TaskletRegistrations`: RegisterForSingleUpdate on effects and forms registers at once, as on aliases. It has its own
+  switch: TaskletNatives=0, which in 0.4.0 left every function waiting, no longer turns this off.
+- `TaskletActorReads`: ten actor and inventory reads (Actor.IsInCombat, GetActorValue, GetActorValuePercentage,
+  IsInFaction, GetFactionRank, IsHostileToActor, IsSneaking, ObjectReference.GetItemCount, Form.HasKeyword,
+  FormList.GetAt) run at once; ReferenceAlias.ForceRefTo, Clear and FormList.AddForms then wait a slice, so nothing
+  writes that data during a read.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
   off and no log listener is registered). The error is still counted and posted, with an empty text.
 - `ErrorRepeatCap`: at most this many errors a second per error site (the engine's error site and the script function)
@@ -36,6 +44,8 @@ Copy `PapyrusImprovementsNG.dll` into `Data/SKSE/Plugins`. To turn a switch off,
 NoStackDumps=1
 Rollover=1
 TaskletNatives=1
+TaskletRegistrations=1
+TaskletActorReads=1
 ErrorSkipFormat=1
 ErrorRepeatCap=10
 ```
@@ -51,6 +61,7 @@ The log, `PapyrusImprovementsNG.log`, is written beside the DLL: what was instal
 
 - Rollover was measured against the unmodded game, not beside Papyrus Tweaks NG's fast mode.
 - Only 1.6.1170 is supported.
+- Quest stage and running checks may see another script's SetStage, Start or Stop one frame later; a script always sees its own.
 - A game function another plugin has already hooked is skipped, with a log line. No known mod hooks the ones used here.
 - ErrorRepeatCap: the suppressed count of a site's last second is logged only when that site errors again; more than
   256 sites at once share slots and evict each other (counts restart).

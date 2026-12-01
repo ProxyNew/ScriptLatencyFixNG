@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- TaskletNatives also covers Quest.IsStageDone, GetCurrentStageID, IsRunning, IsCompleted and Utility.RandomFloat,
+  RandomInt, GetCurrentGameTime (the same bodies on 1.5.97, 1.6.640, 1.6.1170, 1.7.104; VR by name).
+- TaskletNatives also covers Actor.IsDead, IsWeaponDrawn, GetCombatTarget and ObjectReference.GetCurrentLocation,
+  GetLinkedRef, GetAngleX/Y/Z.
+- New TaskletRegistrations (on): RegisterForSingleUpdate on effects and forms registers at once, as on aliases;
+  TaskletNatives=0 no longer turns it off.
+- New TaskletActorReads (on): ten actor and inventory reads run at once; ForceRefTo, Clear and AddForms then wait a
+  slice, so nothing writes that data during a read.
+
 ## 0.4.0
 
 - Renamed from LeanScripts: the plugin is PapyrusImprovementsNG.dll, its settings PapyrusImprovementsNG.ini (section

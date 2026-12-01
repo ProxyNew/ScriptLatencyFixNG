@@ -1,8 +1,9 @@
 // Papyrus Improvements NG 0.4.0: an SKSE plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
-// leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, Rollover, NoStackDumps,
-// ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside the DLL.
+// leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
+// TaskletActorReads, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside
+// the DLL.
 #define NOMINMAX
 #include <windows.h>
 #include <intrin.h>
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 namespace {
 HANDLE g_log = INVALID_HANDLE_VALUE;
@@ -19,6 +21,7 @@ char g_dir[MAX_PATH];                              // the DLL's folder, with the
 double g_msPerTick = 0;                            // QueryPerformanceCounter's
 volatile LONG64 g_rollCalls = 0, g_rollTicks = 0;  // the rollover's extra slices and their time
 int g_marks = 0;                                   // the tasklet natives marked
+int g_unmarks = 0;                                 // the natives unmarked (TaskletActorReads' writers)
 volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unformatted (nothing reads them), dropped (cap)
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
@@ -38,12 +41,12 @@ void Line(const char* fmt, ...) {
 
 template <class T> T Read(uintptr_t p) { return *reinterpret_cast<volatile T*>(p); }
 
-// Once a minute: the rollover's extra slices and the tasklet natives marked.
+// Once a minute: the rollover's extra slices and the error levers' counts.
 DWORD WINAPI CountsLoop(void*) {
     for (;;) {
         Sleep(60000);
-        Line("slices rollover=%lld us=%.0f; tasklet natives marked=%d; errors unformatted=%lld dropped=%lld", g_rollCalls,
-             g_rollTicks * g_msPerTick * 1000, g_marks, g_unformatted, g_dropped);
+        Line("slices rollover=%lld us=%.0f; errors unformatted=%lld dropped=%lld", g_rollCalls,
+             g_rollTicks * g_msPerTick * 1000, g_unformatted, g_dropped);
     }
 }
 
@@ -52,12 +55,30 @@ DWORD WINAPI CountsLoop(void*) {
 // writes nothing shared and reads state no tasklet writes; a value read one or more
 // frames sooner counts as exact. A member native on an object whose lock another stack holds
 // is still queued to the message slice (AttemptCall 0144E370), mark or not. GetDistance and GetPositionX/Y/Z read
-// the position no tasklet-callable native writes. Held, unsafe there: GetActorValue,
-// IsInFaction, IsInCombat (nothing shows where CombatController is freed).
+// the position no tasklet-callable native writes. Actor reads: kActorReads, behind
+// TaskletActorReads, which first unmarks their only inline writers (kSerial).
+// Quest stage/flag reads and game time see another stack's queued write one frame later; RandomFloat/RandomInt share
+// the engine's unlocked generator (a race repeats a number, never crashes).
 constexpr const char* kTasklet[][2] = {{"Game", "GetPlayer"}, {"Utility", "GetCurrentRealTime"},
                                        {"Weather", "GetCurrentWeather"}, {"ObjectReference", "Is3DLoaded"},
                                        {"ObjectReference", "GetDistance"}, {"ObjectReference", "GetPositionX"},
-                                       {"ObjectReference", "GetPositionY"}, {"ObjectReference", "GetPositionZ"}};
+                                       {"ObjectReference", "GetPositionY"}, {"ObjectReference", "GetPositionZ"},
+                                       {"Quest", "IsStageDone"}, {"Quest", "GetCurrentStageID"}, {"Quest", "IsRunning"},
+                                       {"Quest", "IsCompleted"}, {"Utility", "RandomFloat"}, {"Utility", "RandomInt"},
+                                       {"Utility", "GetCurrentGameTime"}, {"Actor", "IsDead"}, {"Actor", "IsWeaponDrawn"},
+                                       {"Actor", "GetCombatTarget"}, {"ObjectReference", "GetCurrentLocation"},
+                                       {"ObjectReference", "GetLinkedRef"}, {"ObjectReference", "GetAngleX"},
+                                       {"ObjectReference", "GetAngleY"}, {"ObjectReference", "GetAngleZ"}};
+// The body of Alias.RegisterForSingleUpdate, which the game itself marks: 009C1950 inserts under vm+0x714.
+// Not RegisterForAnimationEvent: 00997B30 finds and inserts in the reference's callback hash map (00999DF0, 00999010,
+// 00999A30) after releasing the registry lock, so two inline calls on one reference would race one unlocked insert.
+constexpr const char* kRegister[][2] = {{"ActiveMagicEffect", "RegisterForSingleUpdate"}, {"Form", "RegisterForSingleUpdate"}};
+// The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data.
+constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"}};
+constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "GetActorValuePercentage"},
+                                          {"Actor", "GetActorValue"}, {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
+                                          {"Actor", "IsHostileToActor"}, {"Actor", "IsSneaking"},
+                                          {"ObjectReference", "GetItemCount"}, {"Form", "HasKeyword"}, {"FormList", "GetAt"}};
 
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
@@ -289,19 +310,24 @@ void Install() {
     }
     char ini[MAX_PATH];
     snprintf(ini, sizeof ini, "%sPapyrusImprovementsNG.ini", g_dir);
-    const bool tasklets = GetPrivateProfileIntA("PapyrusImprovementsNG", "TaskletNatives", 1, ini) != 0;
-    const bool rollover = GetPrivateProfileIntA("PapyrusImprovementsNG", "Rollover", 1, ini) != 0;
-    Line("TaskletNatives=%d Rollover=%d", tasklets, rollover);
-    if (GetPrivateProfileIntA("PapyrusImprovementsNG", "NoStackDumps", 1, ini) != 0) NoStackDumps();
+    const auto on = [&](const char* k, int d) { return GetPrivateProfileIntA("PapyrusImprovementsNG", k, d, ini) != 0; };
+    const bool tasklets = on("TaskletNatives", 1), registrations = on("TaskletRegistrations", 1),
+               actorReads = on("TaskletActorReads", 1), rollover = on("Rollover", 1);
+    Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d Rollover=%d", tasklets, registrations,
+         actorReads, rollover);
+    if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
-    InstallErrorLevers(GetPrivateProfileIntA("PapyrusImprovementsNG", "ErrorSkipFormat", 1, ini) != 0,
+    InstallErrorLevers(on("ErrorSkipFormat", 1),
                        GetPrivateProfileIntA("PapyrusImprovementsNG", "ErrorRepeatCap", 10, ini));
-    if (tasklets)
-        for (const auto& n : kTasklet) {
-            using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
-            reinterpret_cast<Mark>(vt[25])(g_vm, n[0], "", n[1], true);
-            ++g_marks;
-        }
+    using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
+    const auto mark = [&](const auto& table, bool callable) {
+        for (const auto& n : table) reinterpret_cast<Mark>(vt[25])(g_vm, n[0], "", n[1], callable);
+        (callable ? g_marks : g_unmarks) += static_cast<int>(std::size(table));
+    };
+    if (actorReads) mark(kSerial, false), mark(kActorReads, true);  // writers first
+    if (tasklets) mark(kTasklet, true);
+    if (registrations) mark(kRegister, true);
+    Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_msPerTick = 1000.0 / static_cast<double>(f.QuadPart);
