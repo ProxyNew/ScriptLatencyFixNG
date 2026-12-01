@@ -2,7 +2,7 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, Rollover, NoStackDumps,
+// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, TaskletParity, Rollover, NoStackDumps,
 // ErrorSkipFormat, ErrorRepeatCap; FastMode gates every Tasklet* switch). Log: PapyrusImprovementsNG.log beside the
 // DLL. Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) FastMode is off.
 #define NOMINMAX
@@ -106,6 +106,22 @@ constexpr const char* kCheapReads[][2] = {{"Location", "IsChild"}, {"Weather", "
                                           {"ObjectReference", "GetParentCell"}, {"ObjectReference", "GetWorldSpace"},
                                           {"ObjectReference", "GetEditorLocation"}, {"Package", "GetTemplate"},
                                           {"Cell", "IsInterior"}};
+// Reads Papyrus Tweaks' fast mode runs inline, audited as kActorReads was; none writes shared data. A[c]:
+// Cell.IsAttached 00A274E0 (byte +0x44), ObjectReference.GetBaseObject 00A2D060 (extra data under the list's read lock
+// 00179250, then base +0x40). Behind kActorReads' guard (ForceRefTo, Clear, AddForms unmarked): FormList.GetSize
+// 00A16B50 and HasForm 00A17650 > 00319AE0 (GetAt's arrays +0x38, +0x20/+0x30); Actor.IsEquipped 009E8D20 > 0022EA00
+// (GetItemCount's unlocked inventory walk, no SetWorn: arg 0); GetActorValueMax 009E8340 (GetActorValue's owner +0x10
+// and modifiers 006B29C0); GetEquippedWeapon 006B76C0 > 0070DB20 (middleHigh +0x220/+0x260); HasMagicEffectWithKeyword
+// 005C2C10 (the effect list ForceRefTo's AddSpell writes); Game.FindClosestActor 007783A0 (high-actor handles resolved
+// as GetCombatTarget, positions as GetDistance); FindClosest/FindRandomReferenceOfAnyTypeInList 00A0C090/00A0C340
+// (the list copied as GetAt reads it, each cell's refs under its spinlock +0x120 in 001A6AB0/001A6980, RandomInt's
+// generator).
+constexpr const char* kParity[][2] = {{"Cell", "IsAttached"}, {"ObjectReference", "GetBaseObject"},
+                                      {"FormList", "GetSize"}, {"FormList", "HasForm"}, {"Actor", "IsEquipped"},
+                                      {"Actor", "GetActorValueMax"}, {"Actor", "GetEquippedWeapon"},
+                                      {"Actor", "HasMagicEffectWithKeyword"}, {"Game", "FindClosestActor"},
+                                      {"Game", "FindClosestReferenceOfAnyTypeInList"},
+                                      {"Game", "FindRandomReferenceOfAnyTypeInList"}};
 
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
@@ -348,10 +364,10 @@ void Install() {
     const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
                actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
                functors = fast && on("TaskletFunctors", 0), cheapReads = fast && on("TaskletCheapReads", 1),
-               rollover = on("Rollover", 1);
+               parity = actorReads && on("TaskletParity", 1), rollover = on("Rollover", 1);  // parity needs the guard
     Line("FastMode=%d TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d "
-         "TaskletFunctors=%d TaskletCheapReads=%d Rollover=%d", fast, tasklets, registrations, actorReads, latent,
-         functors, cheapReads, rollover);
+         "TaskletFunctors=%d TaskletCheapReads=%d TaskletParity=%d Rollover=%d", fast, tasklets, registrations,
+         actorReads, latent, functors, cheapReads, parity, rollover);
     if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
     InstallErrorLevers(on("ErrorSkipFormat", 1),
@@ -367,6 +383,7 @@ void Install() {
     if (latent) mark(kLatent, true);
     if (functors) mark(kFunctors, true);
     if (cheapReads) mark(kCheapReads, true);
+    if (parity) mark(kParity, true);
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);

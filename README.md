@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Eleven switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCap defaults to 10):
+Twelve switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCap defaults to 10):
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
@@ -31,6 +31,10 @@ Eleven switches; TaskletFunctors is off by default, the rest are on (ErrorRepeat
   Actor.IsCommandedActor, GetSleepState, ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation,
   Package.GetTemplate, Cell.IsInterior) run at once. Most read one stored value; GetWorldSpace and GetEditorLocation
   look the cell and its location up the way GetCurrentLocation does.
+- `TaskletParity`: eleven reads Papyrus Tweaks' fast mode also runs at once (Cell.IsAttached,
+  ObjectReference.GetBaseObject, FormList.GetSize, HasForm, Actor.IsEquipped, GetActorValueMax, GetEquippedWeapon,
+  HasMagicEffectWithKeyword, Game.FindClosestActor, FindClosestReferenceOfAnyTypeInList,
+  FindRandomReferenceOfAnyTypeInList) run at once. It needs TaskletActorReads, whose guard keeps their writers waiting.
 - `FastMode`: Papyrus Improvements NG's own fast mode, the switch over every `Tasklet*` switch (each keeps its own
   setting). FastMode=0 leaves every function on the game's route; Rollover, NoStackDumps and the error switches stay.
 - Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), FastMode is off and the log says so.
@@ -65,6 +69,7 @@ TaskletActorReads=1
 TaskletLatent=1
 TaskletFunctors=0
 TaskletCheapReads=1
+TaskletParity=1
 ErrorSkipFormat=1
 ErrorRepeatCap=10
 ```

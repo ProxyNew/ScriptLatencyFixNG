@@ -4,6 +4,9 @@
 
 - New FastMode (on): one switch over every Tasklet* switch, Papyrus Improvements NG's own fast mode in place of
   Papyrus Tweaks' bSpeedUpNativeCalls; beside that setting it is off.
+- New TaskletParity (on, with TaskletActorReads): eleven reads Papyrus Tweaks' fast mode runs at once run at once here
+  too (Cell.IsAttached, GetBaseObject, FormList.GetSize, HasForm, Actor.IsEquipped, GetActorValueMax,
+  GetEquippedWeapon, HasMagicEffectWithKeyword, Game.FindClosestActor and the two Find...OfAnyTypeInList).
 - Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) the six tasklet switches are off: their marks there
   were no-ops or overrode its exclusions, which made self-paced script loops outrun the VM's budget.
 - TaskletNatives also covers Quest.IsStageDone, GetCurrentStageID, IsRunning, IsCompleted and Utility.RandomFloat,
