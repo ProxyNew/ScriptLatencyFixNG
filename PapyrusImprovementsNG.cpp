@@ -2,16 +2,21 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside
-// the DLL. Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) the three tasklet switches are off.
+// TaskletActorReads, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log in
+// Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) the three tasklet
+// switches are off.
 #define NOMINMAX
 #include <windows.h>
+#include <shlobj.h>
 #include <intrin.h>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <iterator>
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 
 namespace {
 HANDLE g_log = INVALID_HANDLE_VALUE;
@@ -148,6 +153,9 @@ void NoStackDumps() {
     static const uint8_t kOrig[33] = {0x05, 0x88, 0x13, 0, 0, 0x3B, 0xC5, 0x73, 0x18, 0x8B, 0x86, 0xA4, 0x87, 0, 0, 0x05, 0x60,
                                       0xEA, 0, 0, 0x3B, 0xC5, 0x73, 0x09, 0x41, 0xB6, 0x01, 0x89, 0xAE, 0xA4, 0x87, 0, 0};
     auto* at = reinterpret_cast<uint8_t*>(g_exe + 0x9C90E1);
+    size_t nops = 0;
+    while (nops < sizeof kOrig && at[nops] == 0x90) ++nops;
+    if (nops == sizeof kOrig) return void(Line("NoStackDumps: already off (Papyrus Tweaks iStackDumpTimeoutMS=0)"));
     if (memcmp(at, kOrig, sizeof kOrig) != 0) return void(Line("NoStackDumps: bytes at 009C90E1 are not the game's (patched by another mod?), left"));
     DWORD old;
     if (!VirtualProtect(at, sizeof kOrig, PAGE_EXECUTE_READWRITE, &old)) return void(Line("NoStackDumps: VirtualProtect failed"));
@@ -395,7 +403,21 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         *(strrchr(g_dir, '\\') + 1) = 0;
         strcpy_s(path + n - 4, MAX_PATH - n + 4, ".log");
     }
-    g_log = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // The log goes to Documents\My Games\<game>\SKSE with SKSE's own log, the folder names as CommonLib's log_directory
+    // gives them; beside the DLL when that folder is missing.
+    wchar_t* docs = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, &docs))) {
+        wchar_t exe[MAX_PATH], log[MAX_PATH];
+        const bool vr = GetModuleFileNameW(nullptr, exe, MAX_PATH) && wcsstr(exe, L"SkyrimVR.exe");
+        const wchar_t* game = vr ? L"Skyrim VR"
+                            : GetFileAttributesW(L"steam_api64.dll") == INVALID_FILE_ATTRIBUTES ? L"Skyrim Special Edition GOG"
+                                                                                                 : L"Skyrim Special Edition";
+        if (_snwprintf_s(log, _TRUNCATE, L"%s\\My Games\\%s\\SKSE\\PapyrusImprovementsNG.log", docs, game) > 0)
+            g_log = CreateFileW(log, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    CoTaskMemFree(docs);
+    if (g_log == INVALID_HANDLE_VALUE)
+        g_log = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     if (skse->runtimeVersion != SKSEPlugin_Version.compatibleVersions[0]) {
         Line("Papyrus Improvements NG 0.4.0: runtime %08X is not 1.6.1170, nothing installed", skse->runtimeVersion);

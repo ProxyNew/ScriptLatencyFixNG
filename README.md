@@ -54,7 +54,8 @@ ErrorSkipFormat=1
 ErrorRepeatCap=10
 ```
 
-The log, `PapyrusImprovementsNG.log`, is written beside the DLL: what was installed, then one counts line a minute.
+The log, `PapyrusImprovementsNG.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
+log (beside the DLL when that folder is missing): what was installed, then one counts line a minute.
 
 ## Renamed from LeanScripts
 
