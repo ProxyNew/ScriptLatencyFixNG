@@ -28,7 +28,7 @@ Eight switches, all on by default (ErrorRepeatCap defaults to 10), and two sizes
   are built and logged; the rest are counted but not logged, and once a second the site logs `Papyrus Improvements NG:
   suppressed <n> repeats of the last error at <site>`. 0 turns it off.
 - `OffThreadLog`: Papyrus log lines are written by the plugin's own thread; the script thread that logs one only copies
-  it into a queue of `LogQueueKB` (default 1024, 64 to 16384). A line reaches Papyrus.0.log up to about 10 ms later and
+  it into a queue of `LogQueueKB` (default 2048, 64 to 16384). A line reaches Papyrus.0.log up to about 10 ms later and
   is stamped then. When the queue is full the line is dropped, and the log later says how many were.
 - `DumpStackCap` (default 500, 1 to 5000): with `NoStackDumps=0`, a stack dump writes at most this many stacks, then logs
   `Papyrus Improvements NG: stack dump wrote <n> stacks, skipped <m> (DumpStackCap=<cap>) in <t> ms`.
@@ -54,7 +54,7 @@ TaskletActorReads=1
 ErrorSkipFormat=1
 ErrorRepeatCap=10
 OffThreadLog=1
-LogQueueKB=1024
+LogQueueKB=2048
 DumpStackCap=500
 ```
 

@@ -319,8 +319,8 @@ void InstallErrorLevers(bool skip, uint32_t cap) {
 // Queued entries are lost on a crash or quit (SKSE64 sends no quit message, so nothing drains them).
 using WriteFn = void (*)(uintptr_t, const char*);
 WriteFn g_write = nullptr;
-struct Entry { uint32_t len, kind; uintptr_t logger; };  // then the text with its NUL; len a multiple of 8
-enum : uint32_t { kLine, kWrap };                        // kWrap: the ring's tail is unused, the next entry is at 0
+struct Entry { uintptr_t logger; uint32_t len; };  // then the text with its NUL; len a multiple of 8. logger 0: the
+                                                   // ring's tail from here is unused, the next entry is at 0
 uint8_t* g_ring = nullptr;
 uint32_t g_ringSize = 0;
 volatile LONG g_ringLock = 0;
@@ -333,13 +333,9 @@ bool Put(uintptr_t logger, const char* text, size_t n) {
     const uint64_t head = g_head, pos = head % g_ringSize, pad = pos + len > g_ringSize ? g_ringSize - pos : 0;
     const uint64_t used = head - g_tail + pad + len;
     if (used > g_ringSize) return false;
-    if (pad) {  // pos and pad are multiples of 8: room for len and kind
-        auto* w = reinterpret_cast<Entry*>(g_ring + pos);
-        w->len = static_cast<uint32_t>(pad);
-        w->kind = kWrap;
-    }
+    if (pad) *reinterpret_cast<uintptr_t*>(g_ring + pos) = 0;  // pos and pad are multiples of 8: room for logger
     auto* e = reinterpret_cast<Entry*>(g_ring + (pad ? 0 : pos));
-    *e = {len, kLine, logger};
+    *e = {logger, len};
     memcpy(e + 1, text, n + 1);
     if (static_cast<LONG64>(used) > g_maxUsed) g_maxUsed = used;
     InterlockedExchange64(&g_head, static_cast<LONG64>(head + pad + len));  // publishes the entry
@@ -350,8 +346,7 @@ bool Put(uintptr_t logger, const char* text, size_t n) {
 void Enqueue(uintptr_t logger, const char* text) {
     if (!Read<uint8_t>(g_exe + 0x2019438)) return;  // bEnableLogging off: as the game
     const size_t n = strlen(text);
-    if (n + sizeof(Entry) + 8 > g_ringSize / 4) return void(InterlockedIncrement64(&g_logDropped));
-    while (InterlockedExchange(&g_ringLock, 1)) YieldProcessor();
+    Acquire(&g_ringLock);
     bool ok = true;
     if (const LONG64 lost = g_logDropped - g_dropsNoted) {
         char b[160];
@@ -370,8 +365,8 @@ DWORD WINAPI LogLoop(void*) {
         if (tail == head) Sleep(10);
         for (; tail != head; InterlockedExchange64(&g_tail, static_cast<LONG64>(tail))) {
             const auto* e = reinterpret_cast<const Entry*>(g_ring + tail % g_ringSize);
-            if (e->kind == kLine) g_write(e->logger, reinterpret_cast<const char*>(e + 1)), InterlockedIncrement64(&g_written);
-            tail += e->len;
+            if (e->logger) g_write(e->logger, reinterpret_cast<const char*>(e + 1)), InterlockedIncrement64(&g_written);
+            tail += e->logger ? e->len : g_ringSize - tail % g_ringSize;
         }
     }
 }
@@ -382,12 +377,12 @@ void InstallOffThreadLog(uint32_t kb) {
     kb = kb < 64 ? 64 : kb > 16384 ? 16384 : kb;
     g_ringSize = kb * 1024;
     g_ring = static_cast<uint8_t*>(VirtualAlloc(nullptr, g_ringSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    const HANDLE t = g_ring ? CreateThread(nullptr, 0, &LogLoop, nullptr, CREATE_SUSPENDED, nullptr) : nullptr;
+    const HANDLE t = g_ring ? CreateThread(nullptr, 0, &LogLoop, nullptr, 0, nullptr) : nullptr;  // idle until queued
     if (!t) return void(Line("OffThreadLog: no memory or thread for LogQueueKB=%u, left", kb));
     char why[48] = "";
     if (!Detour(0x9A43D0, "\x40\x57\x48\x83\xEC\x40", 6, reinterpret_cast<void*>(&Enqueue), reinterpret_cast<void**>(&g_write), why))
-        Line("OffThreadLog: skipped, PostErrorImpl 009A43D0 starts%s", why);  // the thread stays suspended
-    else ResumeThread(t), Line("OffThreadLog: installed (PostErrorImpl 009A43D0 hooked, LogQueueKB=%u)", kb);
+        Line("OffThreadLog: skipped, PostErrorImpl 009A43D0 starts%s", why);
+    else Line("OffThreadLog: installed (PostErrorImpl 009A43D0 hooked, LogQueueKB=%u)", kb);
     CloseHandle(t);
 }
 
@@ -465,7 +460,7 @@ void Install() {
     else Line("NoStackDumps=0: left");
     InstallErrorLevers(on("ErrorSkipFormat", 1),
                        GetPrivateProfileIntA("PapyrusImprovementsNG", "ErrorRepeatCap", 10, ini));
-    if (on("OffThreadLog", 1)) InstallOffThreadLog(GetPrivateProfileIntA("PapyrusImprovementsNG", "LogQueueKB", 1024, ini));
+    if (on("OffThreadLog", 1)) InstallOffThreadLog(GetPrivateProfileIntA("PapyrusImprovementsNG", "LogQueueKB", 2048, ini));
     else Line("OffThreadLog=0: left");
     if (!noDumps) InstallDumpCap(GetPrivateProfileIntA("PapyrusImprovementsNG", "DumpStackCap", 500, ini));
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
