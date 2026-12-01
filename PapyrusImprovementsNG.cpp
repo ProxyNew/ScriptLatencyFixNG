@@ -2,9 +2,11 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log in
-// Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) the three tasklet
-// switches are off.
+// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, TaskletParity, Rollover, ExtraRounds,
+// NoStackDumps, ErrorSkipFormat, ErrorRepeatCap; FastMode gates every Tasklet* switch and ExtraRounds). With
+// ExtraRounds the VM update job runs up to that many more rounds a frame while calls wait. Log:
+// PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at
+// 0144E98D) FastMode is off.
 #define NOMINMAX
 #include <windows.h>
 #include <shlobj.h>
@@ -25,6 +27,8 @@ bool g_dataLoaded = false, g_installed = false;
 char g_dir[MAX_PATH];                              // the DLL's folder, with the trailing backslash
 double g_msPerTick = 0;                            // QueryPerformanceCounter's
 volatile LONG64 g_rollCalls = 0, g_rollTicks = 0;  // the rollover's extra slices and their time
+volatile LONG64 g_extraRounds = 0, g_extraTicks = 0;  // ExtraRounds' rounds and their time
+volatile LONG g_rounds = 0;  // extra rounds a frame may run: ExtraRounds (0..3) once the job slot is swapped, under FastMode
 int g_marks = 0;                                   // the tasklet natives marked
 int g_unmarks = 0;                                 // the natives unmarked (TaskletActorReads' writers)
 volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unformatted (nothing reads them), dropped (cap)
@@ -46,12 +50,20 @@ void Line(const char* fmt, ...) {
 
 template <class T> T Read(uintptr_t p) { return *reinterpret_cast<volatile T*>(p); }
 
-// Once a minute: the rollover's extra slices and the error levers' counts.
+// A switch from PapyrusImprovementsNG.ini beside the DLL, d when it is missing.
+UINT Ini(const char* k, int d) {
+    char ini[MAX_PATH];
+    snprintf(ini, sizeof ini, "%sPapyrusImprovementsNG.ini", g_dir);
+    return GetPrivateProfileIntA("PapyrusImprovementsNG", k, d, ini);
+}
+
+// Once a minute: the rollover's extra slices, the extra rounds and the error levers' counts.
 DWORD WINAPI CountsLoop(void*) {
     for (;;) {
         Sleep(60000);
-        Line("slices rollover=%lld us=%.0f; errors unformatted=%lld dropped=%lld", g_rollCalls,
-             g_rollTicks * g_msPerTick * 1000, g_unformatted, g_dropped);
+        Line("slices rollover=%lld us=%.0f; rounds extra=%lld us=%.0f; errors unformatted=%lld dropped=%lld",
+             g_rollCalls, g_rollTicks * g_msPerTick * 1000, g_extraRounds, g_extraTicks * g_msPerTick * 1000,
+             g_unformatted, g_dropped);
     }
 }
 
@@ -73,17 +85,59 @@ constexpr const char* kTasklet[][2] = {{"Game", "GetPlayer"}, {"Utility", "GetCu
                                        {"Utility", "GetCurrentGameTime"}, {"Actor", "IsDead"}, {"Actor", "IsWeaponDrawn"},
                                        {"Actor", "GetCombatTarget"}, {"ObjectReference", "GetCurrentLocation"},
                                        {"ObjectReference", "GetLinkedRef"}, {"ObjectReference", "GetAngleX"},
-                                       {"ObjectReference", "GetAngleY"}, {"ObjectReference", "GetAngleZ"}};
+                                       {"ObjectReference", "GetAngleY"}, {"ObjectReference", "GetAngleZ"},
+                                       {"Quest", "IsStopping"}};
 // The body of Alias.RegisterForSingleUpdate, which the game itself marks: 009C1950 inserts under vm+0x714.
 // Not RegisterForAnimationEvent: 00997B30 finds and inserts in the reference's callback hash map (00999DF0, 00999010,
 // 00999A30) after releasing the registry lock, so two inline calls on one reference would race one unlocked insert.
 constexpr const char* kRegister[][2] = {{"ActiveMagicEffect", "RegisterForSingleUpdate"}, {"Form", "RegisterForSingleUpdate"}};
+// Latent waits and game-time registrations, built as the game's own marked Enable is (NativeLatentFunction1, shared Call
+// 0143DC00, +0x42 set): Wait, WaitMenuMode and WaitGameTime (009C14F0, 009C1660, 009C17D0) insert the stack under the
+// VM's spinlock vm+0x69C, a wait <= 0 returning at once; RegisterForSingleUpdateGameTime (009C1D50) inserts under
+// vm+0x714 as the marked RegisterForSingleUpdate (009C1950) does.
+constexpr const char* kLatent[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenuMode"}, {"Utility", "WaitGameTime"},
+                                      {"Form", "RegisterForSingleUpdateGameTime"},
+                                      {"ActiveMagicEffect", "RegisterForSingleUpdateGameTime"}};
 // The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data.
 constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"}};
 constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "GetActorValuePercentage"},
                                           {"Actor", "GetActorValue"}, {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
                                           {"Actor", "IsHostileToActor"}, {"Actor", "IsSneaking"},
                                           {"ObjectReference", "GetItemCount"}, {"Form", "HasKeyword"}, {"FormList", "GetAt"}};
+// Writers that only check the reference and hand the change on, as the game's own marked AddItem and Enable do: MoveTo,
+// SetPosition and SetAngle queue their functor through QueuePostRenderCall and return latent. Not RemoveSpell: its
+// QueueRemoveSpell (006595D0) runs Actor::RemoveSpell inline when the task queue is off or its push fails. Not
+// MoveToNode: it walks the target's 3D (vfunc +0x380, then +0x150 by name) holding no reference, which a tasklet could
+// read while the 3D is released.
+constexpr const char* kFunctors[][2] = {{"ObjectReference", "MoveTo"}, {"ObjectReference", "SetPosition"},
+                                        {"ObjectReference", "SetAngle"}};
+// Reads of one aligned field, a parent chain or a getter of the same kind (a value being changed is read whole, at
+// worst a frame old), writing nothing: Location.IsChild (+0x48 chain), Weather.GetClassification (+0x66F),
+// Actor.IsCommandedActor (+0x206), GetSleepState (+0xC8), ObjectReference.GetParentCell (+0x60), Package.GetTemplate,
+// Cell.IsInterior (+0x40). GetWorldSpace (may call GetSaveParentCell 002ED8B0) and GetEditorLocation (vfunc +0x1E0; on a
+// non-actor 002ED660 walks the parent cell, its location and the worldspace location map with a locked extra-data read)
+// are not one stored value: they walk as the marked GetCurrentLocation does, so they add no new exposure.
+constexpr const char* kCheapReads[][2] = {{"Location", "IsChild"}, {"Weather", "GetClassification"},
+                                          {"Actor", "IsCommandedActor"}, {"Actor", "GetSleepState"},
+                                          {"ObjectReference", "GetParentCell"}, {"ObjectReference", "GetWorldSpace"},
+                                          {"ObjectReference", "GetEditorLocation"}, {"Package", "GetTemplate"},
+                                          {"Cell", "IsInterior"}};
+// Reads Papyrus Tweaks' fast mode runs inline, audited as kActorReads was; none writes shared data. A[c]:
+// Cell.IsAttached 00A274E0 (byte +0x44), ObjectReference.GetBaseObject 00A2D060 (extra data under the list's read lock
+// 00179250, then base +0x40). Behind kActorReads' guard (ForceRefTo, Clear, AddForms unmarked): FormList.GetSize
+// 00A16B50 and HasForm 00A17650 > 00319AE0 (GetAt's arrays +0x38, +0x20/+0x30); Actor.IsEquipped 009E8D20 > 0022EA00
+// (GetItemCount's unlocked inventory walk, no SetWorn: arg 0); GetActorValueMax 009E8340 (GetActorValue's owner +0x10
+// and modifiers 006B29C0); GetEquippedWeapon 006B76C0 > 0070DB20 (middleHigh +0x220/+0x260); HasMagicEffectWithKeyword
+// 005C2C10 (the effect list ForceRefTo's AddSpell writes); Game.FindClosestActor 007783A0 (high-actor handles resolved
+// as GetCombatTarget, positions as GetDistance); FindClosest/FindRandomReferenceOfAnyTypeInList 00A0C090/00A0C340
+// (the list copied as GetAt reads it, each cell's refs under its spinlock +0x120 in 001A6AB0/001A6980, RandomInt's
+// generator).
+constexpr const char* kParity[][2] = {{"Cell", "IsAttached"}, {"ObjectReference", "GetBaseObject"},
+                                      {"FormList", "GetSize"}, {"FormList", "HasForm"}, {"Actor", "IsEquipped"},
+                                      {"Actor", "GetActorValueMax"}, {"Actor", "GetEquippedWeapon"},
+                                      {"Actor", "HasMagicEffectWithKeyword"}, {"Game", "FindClosestActor"},
+                                      {"Game", "FindClosestReferenceOfAnyTypeInList"},
+                                      {"Game", "FindRandomReferenceOfAnyTypeInList"}};
 
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
@@ -104,7 +158,7 @@ void Acquire(volatile LONG* flag) {
         else if (!SwitchToThread()) Sleep(0);
 }
 
-// Swaps VM vtable slot s for fn; prev gets what it held. False: it changed while swapping.
+// Swaps pointer slot s (of a VM vtable, the job table) for fn; prev gets what it held. False: it changed while swapping.
 bool Swap(uintptr_t* vt, int s, void* fn, uintptr_t& prev) {
     prev = vt[s];
     DWORD old;
@@ -142,6 +196,60 @@ uint64_t RolloverUpdate(uintptr_t vm, float ms) {
     }
     Unlock(vm + 0x9384);
     return r;
+}
+
+// --- extra rounds (ExtraRounds) ------------------------------------------------------------------------------------
+// Job_VM_update 006D2CD0 runs once a frame from the job table slot 02011A90, which WinMain 0063E970 copies into its job
+// list (00640120 > 005FADD0 > 005FC5C0) after SKSE loads plugins: ProcessRegisteredUpdates 009BFB00 (VM::Update with no
+// SkyrimVM lock held), then the tasklet jobs of job list 0 (03177150, 005FBFD0): the VM's slot 18 (+0x90) queues them,
+// JobList Begin 00CF67F0, Finish 00CF6810 waits for them, CallClear 00CF68A0. When that round left at least the floor
+// (01AD282C) of the budget (fUpdateBudgetMS 02019480 x 017A7944, 009BFB00's own when the job passes 0) and calls wait
+// (vm+0x8278), up to ExtraRounds more rounds run on the job's own thread, each as VM::Update 01444210 runs its shares:
+// under the freeze lock vm+0x9384, only while the VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1), the
+// slice 0144F620 (budget x 0.45, 01AD2858) and the resume 0144F8A0 (x 0.40, 01847574); then the tasklet jobs as above.
+// A call a round's tasklets queue runs in the next round: the same frame instead of the next. Skipped: 006D2CD0's
+// no-op calls (00CF6A70/80) and its VM refcount, which the VM, alive for the whole run, does not need.
+using Job = void (*)(void*, void*, void*, void*);
+Job g_job = nullptr;
+
+bool Round(uintptr_t vm, float ms) {
+    bool ran = false;
+    Lock(vm + 0x9384);
+    const uintptr_t freeze = Read<uintptr_t>(vm + 0xA0);
+    if (Read<int32_t>(vm + 0x939C) == 0 &&
+        !reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(freeze) + 8))(freeze)) {
+        uint32_t waiting = 0, queued = 0, resumed = 0;  // the shares' stats out-params, unused
+        reinterpret_cast<Slice>(g_exe + 0x144F620)(vm, ms * Read<float>(g_exe + 0x1AD2858), &waiting, &queued);
+        reinterpret_cast<void (*)(uintptr_t, float, uint32_t*)>(g_exe + 0x144F8A0)(
+            vm, ms * Read<float>(g_exe + 0x1847574), &resumed);
+        ran = true;
+    }
+    Unlock(vm + 0x9384);
+    if (!ran) return false;
+    const uintptr_t list = Read<uintptr_t>(g_exe + 0x3177150);
+    reinterpret_cast<void (*)(uintptr_t, uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(vm) + 0x90))(vm, list);
+    reinterpret_cast<void (*)(uintptr_t, void*, bool)>(g_exe + 0xCF67F0)(list, nullptr, false);  // as 006D2D4C: r8d 0
+    reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCF6810)(list);
+    reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCF68A0)(list);
+    return true;
+}
+
+void RoundsJob(void* a, void* b, void* c, void* d) {
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    g_job(a, b, c, d);
+    QueryPerformanceCounter(&t1);
+    for (LONG i = g_rounds; i > 0; --i) {
+        const float budget = Read<float>(g_exe + 0x2019480) * Read<float>(g_exe + 0x17A7944);
+        if (budget - static_cast<float>((t1.QuadPart - t0.QuadPart) * g_msPerTick) < Read<float>(g_exe + 0x1AD282C) ||
+            Read<int32_t>(g_vm + 0x8278) <= 0)
+            return;
+        t0 = t1;
+        if (!Round(g_vm, budget)) return;
+        QueryPerformanceCounter(&t1);
+        InterlockedIncrement64(&g_extraRounds);
+        InterlockedAdd64(&g_extraTicks, t1.QuadPart - t0.QuadPart);
+    }
 }
 
 // --- the stack-dump disable (NoStackDumps) ------------------------------------------------------------
@@ -323,22 +431,24 @@ void Install() {
         Line("the script VM's vtable is not exe+1AA0B48: nothing installed");
         return;
     }
-    char ini[MAX_PATH];
-    snprintf(ini, sizeof ini, "%sPapyrusImprovementsNG.ini", g_dir);
-    const auto on = [&](const char* k, int d) { return GetPrivateProfileIntA("PapyrusImprovementsNG", k, d, ini) != 0; };
+    const auto on = [](const char* k, int d) { return Ini(k, d) != 0; };
     // Papyrus Tweaks' bSpeedUpNativeCalls jumps from 0144E98D (AttemptCall's CanBeCalledFromTasklets call, 48 8B 01) to its check, which
     // passes any callable native past its exclusions: beside it a mark is a no-op or overrides them, and the overrides pace
     // self-paced loops past the VM's budget (job 1055). PT hooks at SKSEPluginLoad (PT main.cpp:56), before this runs.
     const bool pt = Read<uint8_t>(g_exe + 0x144E98D) == 0xE9;
-    if (pt) Line("Papyrus Tweaks' native speed-up at 0144E98D: tasklet marks left to it");
-    const bool tasklets = !pt && on("TaskletNatives", 1), registrations = !pt && on("TaskletRegistrations", 1),
-               actorReads = !pt && on("TaskletActorReads", 1), rollover = on("Rollover", 1);
-    Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d Rollover=%d", tasklets, registrations,
-         actorReads, rollover);
+    if (pt) Line("Papyrus Tweaks' native speed-up at 0144E98D: FastMode off, tasklet marks left to it");
+    // FastMode: PIN's own fast mode, every Tasklet* switch; off beside Papyrus Tweaks' (one fast mode at a time).
+    const bool fast = !pt && on("FastMode", 1);
+    const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
+               actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
+               functors = fast && on("TaskletFunctors", 0), cheapReads = fast && on("TaskletCheapReads", 1),
+               parity = actorReads && on("TaskletParity", 1), rollover = on("Rollover", 1);  // parity needs the guard
+    Line("FastMode=%d TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d "
+         "TaskletFunctors=%d TaskletCheapReads=%d TaskletParity=%d Rollover=%d", fast, tasklets, registrations,
+         actorReads, latent, functors, cheapReads, parity, rollover);
     if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
-    InstallErrorLevers(on("ErrorSkipFormat", 1),
-                       GetPrivateProfileIntA("PapyrusImprovementsNG", "ErrorRepeatCap", 10, ini));
+    InstallErrorLevers(on("ErrorSkipFormat", 1), Ini("ErrorRepeatCap", 10));
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     const auto mark = [&](const auto& table, bool callable) {
         for (const auto& n : table) reinterpret_cast<Mark>(vt[25])(g_vm, n[0], "", n[1], callable);
@@ -347,6 +457,10 @@ void Install() {
     if (actorReads) mark(kSerial, false), mark(kActorReads, true);  // writers first
     if (tasklets) mark(kTasklet, true);
     if (registrations) mark(kRegister, true);
+    if (latent) mark(kLatent, true);
+    if (functors) mark(kFunctors, true);
+    if (cheapReads) mark(kCheapReads, true);
+    if (parity) mark(kParity, true);
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
@@ -357,6 +471,10 @@ void Install() {
     else if (vt[4] != g_exe + 0x1444210) Line("rollover off: slot 4 is not the game's VM::Update (an earlier swap)");
     else Line("rollover: slot 4 %s", Swap(vt, 4, reinterpret_cast<void*>(&RolloverUpdate), prev)
                                          ? "swapped" : "changed while swapping, not swapped");
+    const UINT rounds = Ini("ExtraRounds", 1);  // set after g_msPerTick, which RoundsJob reads
+    const bool swapped = Read<uintptr_t>(g_exe + 0x2011A90) == reinterpret_cast<uintptr_t>(&RoundsJob);
+    InterlockedExchange(&g_rounds, fast && swapped ? (rounds > 3 ? 3 : static_cast<LONG>(rounds)) : 0);
+    Line("ExtraRounds=%ld", g_rounds);
     if (const HANDLE t = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr)) CloseHandle(t);
 }
 
@@ -424,6 +542,14 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         return false;
     }
     Line("Papyrus Improvements NG 0.4.0 for Skyrim SE 1.6.1170");
+    // ExtraRounds: swapped here, before WinMain copies the job table slot into its job list; Install arms it.
+    const UINT rounds = Ini("ExtraRounds", 1);
+    auto* slot = reinterpret_cast<uintptr_t*>(g_exe + 0x2011A90);
+    uintptr_t prev = 0;
+    g_job = reinterpret_cast<Job>(g_exe + 0x6D2CD0);
+    if (!rounds) Line("ExtraRounds=0: the VM update job left as it is");
+    else if (*slot != g_exe + 0x6D2CD0) Line("ExtraRounds off: the job slot 02011A90 is not the game's VM update job");
+    else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("ExtraRounds off: the job slot changed");
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {
