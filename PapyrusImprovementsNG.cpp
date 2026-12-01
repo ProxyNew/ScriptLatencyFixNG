@@ -3,8 +3,8 @@
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
 // TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, Rollover, NoStackDumps,
-// ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside the DLL. Beside Papyrus Tweaks' native
-// speed-up (its jmp at 0144E98D) the six tasklet switches are off.
+// ErrorSkipFormat, ErrorRepeatCap; FastMode gates every Tasklet* switch). Log: PapyrusImprovementsNG.log beside the
+// DLL. Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) FastMode is off.
 #define NOMINMAX
 #include <windows.h>
 #include <intrin.h>
@@ -342,14 +342,16 @@ void Install() {
     // passes any callable native past its exclusions: beside it a mark is a no-op or overrides them, and the overrides pace
     // self-paced loops past the VM's budget (job 1055). PT hooks at SKSEPluginLoad (PT main.cpp:56), before this runs.
     const bool pt = Read<uint8_t>(g_exe + 0x144E98D) == 0xE9;
-    if (pt) Line("Papyrus Tweaks' native speed-up at 0144E98D: tasklet marks left to it");
-    const bool tasklets = !pt && on("TaskletNatives", 1), registrations = !pt && on("TaskletRegistrations", 1),
-               actorReads = !pt && on("TaskletActorReads", 1), latent = !pt && on("TaskletLatent", 1),
-               functors = !pt && on("TaskletFunctors", 0), cheapReads = !pt && on("TaskletCheapReads", 1),
+    if (pt) Line("Papyrus Tweaks' native speed-up at 0144E98D: FastMode off, tasklet marks left to it");
+    // FastMode: PIN's own fast mode, every Tasklet* switch; off beside Papyrus Tweaks' (one fast mode at a time).
+    const bool fast = !pt && on("FastMode", 1);
+    const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
+               actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
+               functors = fast && on("TaskletFunctors", 0), cheapReads = fast && on("TaskletCheapReads", 1),
                rollover = on("Rollover", 1);
-    Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d TaskletFunctors=%d "
-         "TaskletCheapReads=%d Rollover=%d", tasklets, registrations, actorReads, latent, functors, cheapReads,
-         rollover);
+    Line("FastMode=%d TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d "
+         "TaskletFunctors=%d TaskletCheapReads=%d Rollover=%d", fast, tasklets, registrations, actorReads, latent,
+         functors, cheapReads, rollover);
     if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
     InstallErrorLevers(on("ErrorSkipFormat", 1),

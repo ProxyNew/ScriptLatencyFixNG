@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Ten switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCap defaults to 10):
+Eleven switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCap defaults to 10):
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
@@ -31,10 +31,12 @@ Ten switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCap
   Actor.IsCommandedActor, GetSleepState, ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation,
   Package.GetTemplate, Cell.IsInterior) run at once. Most read one stored value; GetWorldSpace and GetEditorLocation
   look the cell and its location up the way GetCurrentLocation does.
-- Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), the six tasklet switches are off and the
-  log says so. Papyrus Tweaks already runs the plain reads at once, and the ones it leaves waiting on purpose (Quest,
-  Utility, Wait, RegisterForSingleUpdate, Set and Move) pace scripts that loop on them, which then run more often than
-  the engine's script budget allows.
+- `FastMode`: Papyrus Improvements NG's own fast mode, the switch over every `Tasklet*` switch (each keeps its own
+  setting). FastMode=0 leaves every function on the game's route; Rollover, NoStackDumps and the error switches stay.
+- Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), FastMode is off and the log says so.
+  Papyrus Tweaks already runs the plain reads at once, and the ones it leaves waiting on purpose (Quest, Utility, Wait,
+  RegisterForSingleUpdate, Set and Move) pace scripts that loop on them, which then run more often than the engine's
+  script budget allows.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
   off and no log listener is registered). The error is still counted and posted, with an empty text.
 - `ErrorRepeatCap`: at most this many errors a second per error site (the engine's error site and the script function)
@@ -56,6 +58,7 @@ Copy `PapyrusImprovementsNG.dll` into `Data/SKSE/Plugins`. To turn a switch off,
 [PapyrusImprovementsNG]
 NoStackDumps=1
 Rollover=1
+FastMode=1
 TaskletNatives=1
 TaskletRegistrations=1
 TaskletActorReads=1
