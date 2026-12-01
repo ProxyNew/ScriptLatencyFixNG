@@ -3,7 +3,8 @@
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
 // TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, TaskletGraph, Rollover, NoStackDumps,
-// ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside the DLL.
+// ErrorSkipFormat, ErrorRepeatCap). Log: PapyrusImprovementsNG.log beside the DLL. Beside Papyrus Tweaks' native
+// speed-up (its jmp at 0144E98D) the seven tasklet switches are off.
 #define NOMINMAX
 #include <windows.h>
 #include <intrin.h>
@@ -336,10 +337,15 @@ void Install() {
     char ini[MAX_PATH];
     snprintf(ini, sizeof ini, "%sPapyrusImprovementsNG.ini", g_dir);
     const auto on = [&](const char* k, int d) { return GetPrivateProfileIntA("PapyrusImprovementsNG", k, d, ini) != 0; };
-    const bool tasklets = on("TaskletNatives", 1), registrations = on("TaskletRegistrations", 1),
-               actorReads = on("TaskletActorReads", 1), latent = on("TaskletLatent", 1),
-               functors = on("TaskletFunctors", 0), cheapReads = on("TaskletCheapReads", 1), graph = on("TaskletGraph", 0),
-               rollover = on("Rollover", 1);
+    // Papyrus Tweaks' bSpeedUpNativeCalls jumps from 0144E98D (AttemptCall's CanBeCalledFromTasklets call, 48 8B 01) to its check, which
+    // passes any callable native past its exclusions: beside it a mark is a no-op or overrides them, and the overrides pace
+    // self-paced loops past the VM's budget (job 1055). PT hooks at SKSEPluginLoad (PT main.cpp:56), before this runs.
+    const bool pt = Read<uint8_t>(g_exe + 0x144E98D) == 0xE9;
+    if (pt) Line("Papyrus Tweaks' native speed-up at 0144E98D: tasklet marks left to it");
+    const bool tasklets = !pt && on("TaskletNatives", 1), registrations = !pt && on("TaskletRegistrations", 1),
+               actorReads = !pt && on("TaskletActorReads", 1), latent = !pt && on("TaskletLatent", 1),
+               functors = !pt && on("TaskletFunctors", 0), cheapReads = !pt && on("TaskletCheapReads", 1),
+               graph = !pt && on("TaskletGraph", 0), rollover = on("Rollover", 1);
     Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d TaskletFunctors=%d "
          "TaskletCheapReads=%d TaskletGraph=%d Rollover=%d", tasklets, registrations, actorReads, latent, functors,
          cheapReads, graph, rollover);

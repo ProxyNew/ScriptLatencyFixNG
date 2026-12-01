@@ -33,6 +33,10 @@ Eleven switches; TaskletFunctors and TaskletGraph are off by default, the rest a
   Package.GetTemplate, Cell.IsInterior) run at once.
 - `TaskletGraph` (off): ObjectReference.SetAnimationVariableFloat runs at once; the game writes the variable under the
   animation graph's own lock.
+- Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), the seven tasklet switches are off and the
+  log says so. Papyrus Tweaks already runs the plain reads at once, and the ones it leaves waiting on purpose (Quest,
+  Utility, Wait, RegisterForSingleUpdate, Set and Move) pace scripts that loop on them, which then run more often than
+  the engine's script budget allows.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
   off and no log listener is registered). The error is still counted and posted, with an empty text.
 - `ErrorRepeatCap`: at most this many errors a second per error site (the engine's error site and the script function)
