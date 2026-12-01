@@ -2,7 +2,7 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, TaskletFunctors, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap). Log:
+// TaskletActorReads, TaskletFunctors, TaskletCheapReads, Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap). Log:
 // PapyrusImprovementsNG.log beside the DLL.
 #define NOMINMAX
 #include <windows.h>
@@ -85,6 +85,15 @@ constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "Ge
 // +0x150 by name) holding no reference, which a tasklet could read while the 3D is released.
 constexpr const char* kFunctors[][2] = {{"ObjectReference", "MoveTo"}, {"ObjectReference", "SetPosition"},
                                         {"ObjectReference", "SetAngle"}, {"Actor", "RemoveSpell"}};
+// Reads of one aligned field, a parent chain or a getter of the same kind (a value being changed is read whole, at
+// worst a frame old), writing nothing: Location.IsChild (+0x48 chain), Weather.GetClassification (+0x66F),
+// Actor.IsCommandedActor (+0x206), GetSleepState (+0xC8), ObjectReference.GetParentCell (+0x60), GetWorldSpace,
+// GetEditorLocation (vfunc +0x1E0), Package.GetTemplate, Cell.IsInterior (+0x40).
+constexpr const char* kCheapReads[][2] = {{"Location", "IsChild"}, {"Weather", "GetClassification"},
+                                          {"Actor", "IsCommandedActor"}, {"Actor", "GetSleepState"},
+                                          {"ObjectReference", "GetParentCell"}, {"ObjectReference", "GetWorldSpace"},
+                                          {"ObjectReference", "GetEditorLocation"}, {"Package", "GetTemplate"},
+                                          {"Cell", "IsInterior"}};
 
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
@@ -318,9 +327,10 @@ void Install() {
     snprintf(ini, sizeof ini, "%sPapyrusImprovementsNG.ini", g_dir);
     const auto on = [&](const char* k, int d) { return GetPrivateProfileIntA("PapyrusImprovementsNG", k, d, ini) != 0; };
     const bool tasklets = on("TaskletNatives", 1), registrations = on("TaskletRegistrations", 1),
-               actorReads = on("TaskletActorReads", 1), functors = on("TaskletFunctors", 0), rollover = on("Rollover", 1);
-    Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletFunctors=%d Rollover=%d", tasklets,
-         registrations, actorReads, functors, rollover);
+               actorReads = on("TaskletActorReads", 1), functors = on("TaskletFunctors", 0),
+               cheapReads = on("TaskletCheapReads", 1), rollover = on("Rollover", 1);
+    Line("TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletFunctors=%d TaskletCheapReads=%d "
+         "Rollover=%d", tasklets, registrations, actorReads, functors, cheapReads, rollover);
     if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
     InstallErrorLevers(on("ErrorSkipFormat", 1),
@@ -334,6 +344,7 @@ void Install() {
     if (tasklets) mark(kTasklet, true);
     if (registrations) mark(kRegister, true);
     if (functors) mark(kFunctors, true);
+    if (cheapReads) mark(kCheapReads, true);
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);

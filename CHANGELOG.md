@@ -12,6 +12,8 @@
   slice, so nothing writes that data during a read.
 - New TaskletFunctors (off): ObjectReference.MoveTo, SetPosition, SetAngle and Actor.RemoveSpell queue their change at
   once instead of a slice later.
+- New TaskletCheapReads (on): Location.IsChild, Weather.GetClassification, Actor.IsCommandedActor, GetSleepState,
+  ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation, Package.GetTemplate and Cell.IsInterior run at once.
 
 ## 0.4.0
 
