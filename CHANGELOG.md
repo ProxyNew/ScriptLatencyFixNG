@@ -6,6 +6,10 @@ Defaults as measured together in one build (proof jobs 1078, 1079, 1082, 1083, 1
 switch on except TaskletFunctors, ExtraRounds 1, Rollover on, NoStackDumps on, ErrorSkipFormat on, ErrorRepeatCap 10,
 OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
 
+- New SharedReads (off, measuring): a listed read whose object another script holds runs at once on its script thread
+  instead of a frame later in the main thread's message slice; checked at the call sites 0144E621 and 0144E990, off
+  beside Papyrus Tweaks' native speed-up, and off for the session when the main thread's script update is seen during a
+  shared read. SharedReadsAB flips it every N seconds for in-launch A/B runs.
 - New FastMode (on): one switch over every Tasklet* switch and ExtraRounds, Papyrus Improvements NG's own fast mode in
   place of Papyrus Tweaks' bSpeedUpNativeCalls. Beside that setting (its jmp at 0144E98D) FastMode is off and the log
   says so: the marks there were no-ops or overrode its exclusions, which made self-paced script loops outrun the VM's
