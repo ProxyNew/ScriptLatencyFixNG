@@ -24,8 +24,8 @@ to 1, DumpStackCap to 500), and one size (LogQueueKB).
   waiting for a later slice.
 - `TaskletRegistrations`: RegisterForSingleUpdate on effects and forms registers at once, as on aliases. It has its own
   switch: TaskletNatives=0, which in 0.4.0 left every function waiting, no longer turns this off.
-- `TaskletActorReads`: ten actor and inventory reads (Actor.IsInCombat, GetActorValue, GetActorValuePercentage,
-  IsInFaction, GetFactionRank, IsHostileToActor, IsSneaking, ObjectReference.GetItemCount, Form.HasKeyword,
+- `TaskletActorReads`: nine actor and inventory reads (Actor.IsInCombat, GetActorValue, GetActorValuePercentage,
+  IsInFaction, GetFactionRank, IsSneaking, ObjectReference.GetItemCount, Form.HasKeyword,
   FormList.GetAt) run at once; ReferenceAlias.ForceRefTo, Clear and FormList.AddForms then wait a slice, so nothing
   writes that data during a read.
 - `TaskletLatent`: Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and effects
