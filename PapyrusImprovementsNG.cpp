@@ -668,7 +668,7 @@ void InstallSharedReads(UINT ab) {
     AbsJump(sa + 5, reinterpret_cast<uintptr_t>(&Grant));
     memcpy(sb, "\x48\x8D\x54\x24\x08\x49\x89\xD8", 8);  // lea rdx,[rsp+8]; mov r8,rbx
     AbsJump(sb + 8, reinterpret_cast<uintptr_t>(&Check));
-    InterlockedExchange(&g_share, ab ? 0 : 1);
+    InterlockedExchange(&g_share, ab && !Ini("SharedReadsABOnFirst", 0) ? 0 : 1);  // A/B starts off unless asked
     uint8_t pb[8] = {0xE8, 0, 0, 0, 0, 0x90, 0x84, 0xC0}, pa[8];
     const int32_t rb = static_cast<int32_t>(reinterpret_cast<intptr_t>(sb) - static_cast<intptr_t>(g_exe + 0x144E995));
     const int32_t ra = static_cast<int32_t>(reinterpret_cast<intptr_t>(sa) - static_cast<intptr_t>(g_exe + 0x144E626));
