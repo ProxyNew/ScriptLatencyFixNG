@@ -58,7 +58,7 @@ to 1, DumpStackCap to 500), and one size (LogQueueKB).
 - `DumpStackCap` (default 500, 1 to 5000): with `NoStackDumps=0`, a stack dump writes at most this many stacks, then logs
   `Papyrus Improvements NG: stack dump wrote <n> stacks, skipped <m> (DumpStackCap=<cap>) in <t> ms`.
 
-- **SharedReads** (off, measuring): a listed read (the Tasklet* read lists and GlobalVariable.GetValue) that a script
+- **SharedReads** (on): a listed read (the Tasklet* read lists and GlobalVariable.GetValue) that a script
   thread calls on an object another script is running in runs at once beside it instead of waiting a frame for the
   main thread. Writers, waits, registrations and the object's own script code still wait. Off beside Papyrus Tweaks'
   native speed-up. SharedReadsAB (seconds, 0 off) flips it on and off on that period and logs each flip, for A/B runs; it starts off, or on with SharedReadsABOnFirst=1.
@@ -92,7 +92,7 @@ ErrorRepeatCap=10
 OffThreadLog=1
 LogQueueKB=2048
 DumpStackCap=500
-SharedReads=0
+SharedReads=1
 SharedReadsAB=0
 ```
 
@@ -114,7 +114,8 @@ log (beside the DLL when that folder is missing): what was installed, then one c
   256 sites at once share slots and evict each other (counts restart).
 - SharedReads: two listed reads may run at once on one object. If the game's main-thread script update is seen
   running during such a read, the lever turns itself off for the session and logs it (overlap); while a save freezes
-  the scripts, a read waits as before (frozen). A main-thread native that starts after the check is not seen.
+  the scripts, a read waits as before (frozen). A main-thread native that starts after the check is not seen. A save
+  freeze that ends between the check's two reads looks like an overlap and turns the lever off for that session.
 - OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
 
 ## Build

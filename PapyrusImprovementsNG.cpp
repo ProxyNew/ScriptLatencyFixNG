@@ -619,7 +619,8 @@ bool Check(uintptr_t fn, uintptr_t rsp, uintptr_t stack) {
         !Listed(kParity, type, name) && !Listed(kSharedGet, type, name))
         return false;
     // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices, which run only while
-    // the VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1). Held by another thread then, a main-thread
+    // the VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1), the two tests IsCompletelyFrozen 01444A20
+    // also makes. Held by another thread then, a main-thread
     // native may run on this Object beside the read: the lever stops for the session. Held while a save freezes or
     // thaws the VM (freeze bookkeeping and stack freezes 0144DDB0, no natives), only this call is not shared.
     const LONG owner = Read<LONG>(g_vm + 0x9384);
@@ -716,7 +717,7 @@ void Install() {
     if (on("OffThreadLog", 1)) InstallOffThreadLog(Ini("LogQueueKB", 2048));
     else Line("OffThreadLog=0: left");
     if (!noDumps) InstallDumpCap(Ini("DumpStackCap", 500));
-    if (pt || !on("SharedReads", 0)) Line(pt ? "SharedReads: off beside Papyrus Tweaks' native speed-up" : "SharedReads=0: left");
+    if (pt || !on("SharedReads", 1)) Line(pt ? "SharedReads: off beside Papyrus Tweaks' native speed-up" : "SharedReads=0: left");
     else InstallSharedReads(Ini("SharedReadsAB", 0));
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     const auto mark = [&](const auto& table, bool callable) {
