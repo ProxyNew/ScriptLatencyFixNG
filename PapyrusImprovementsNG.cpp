@@ -35,7 +35,8 @@ volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unforma
 volatile LONG64 g_queued = 0, g_written = 0, g_logDropped = 0, g_maxUsed = 0;  // OffThreadLog's entries, ring bytes
 volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              // DumpStackCap's
 volatile double g_dumpMsMax = 0;                                                 // written by the dumping thread only
-volatile LONG64 g_grants = 0, g_overlap = 0;  // SharedReads' shared calls, and its overlaps seen (each stops it)
+volatile LONG64 g_grants = 0, g_overlap = 0, g_frozen = 0;  // SharedReads' shared calls, update overlaps (each
+// stops it), and calls not shared while a save froze the VM
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
 void Line(const char* fmt, ...) {
@@ -68,10 +69,10 @@ DWORD WINAPI CountsLoop(void*) {
         Sleep(60000);
         Line("slices rollover=%lld us=%.0f; rounds extra=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log "
              "queued=%lld written=%lld dropped=%lld max_kb=%u; dumps=%lld stacks=%lld skipped=%lld dump_ms_max=%.1f; "
-             "shared grants=%lld overlap=%lld",
+             "shared grants=%lld overlap=%lld frozen=%lld",
              g_rollCalls, g_rollTicks * g_msPerTick * 1000, g_extraRounds, g_extraTicks * g_msPerTick * 1000,
              g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
-             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_grants, g_overlap);
+             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_grants, g_overlap, g_frozen);
     }
 }
 
@@ -617,17 +618,22 @@ bool Check(uintptr_t fn, uintptr_t rsp, uintptr_t stack) {
     if (!Listed(kTasklet, type, name) && !Listed(kActorReads, type, name) && !Listed(kCheapReads, type, name) &&
         !Listed(kParity, type, name) && !Listed(kSharedGet, type, name))
         return false;
-    // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices; held by another
-    // thread now, a main-thread native may run on this Object beside the read: the lever stops for the session.
+    // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices, which run only while
+    // the VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1), the two tests IsCompletelyFrozen 01444A20
+    // also makes. Held by another thread then, a main-thread
+    // native may run on this Object beside the read: the lever stops for the session. Held while a save freezes or
+    // thaws the VM (freeze bookkeeping and stack freezes 0144DDB0, no natives), only this call is not shared.
     const LONG owner = Read<LONG>(g_vm + 0x9384);
     if (owner && owner != static_cast<LONG>(GetCurrentThreadId())) {
-        InterlockedIncrement64(&g_overlap);
-        if (!InterlockedExchange(&g_stopped, 1)) {
-            LARGE_INTEGER q;
-            QueryPerformanceCounter(&q);
-            Line("SharedReads: overlap (VM update on thread %ld during a tasklet read): off for the session qpc=%lld",
-                 owner, q.QuadPart);
+        const uintptr_t freeze = Read<uintptr_t>(g_vm + 0xA0);
+        if (Read<int32_t>(g_vm + 0x939C) != 0 ||
+            reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(freeze) + 8))(freeze)) {
+            InterlockedIncrement64(&g_frozen);
+            return false;
         }
+        InterlockedIncrement64(&g_overlap);
+        if (!InterlockedExchange(&g_stopped, 1))
+            Line("SharedReads: overlap (VM update on thread %ld during a tasklet read): off for the session", owner);
         return false;
     }
     InterlockedIncrement64(&g_grants);
@@ -642,9 +648,8 @@ DWORD WINAPI AbLoop(void* s) {
         QueryPerformanceCounter(&q);
         SYSTEMTIME t;
         GetLocalTime(&t);
-        Line("share=%ld qpc=%lld time=%02u:%02u:%02u grants=%lld overlap=%lld", g_stopped ? 0 : g_share, q.QuadPart,
-             t.wHour, t.wMinute, t.wSecond, g_grants, g_overlap);
-        if (g_stopped) return 0;
+        Line("share=%ld qpc=%lld time=%02u:%02u:%02u grants=%lld overlap=%lld frozen=%lld", g_stopped ? 0 : g_share, q.QuadPart,
+             t.wHour, t.wMinute, t.wSecond, g_grants, g_overlap, g_frozen);
         Sleep(static_cast<DWORD>(reinterpret_cast<uintptr_t>(s)) * 1000);
         InterlockedExchange(&g_share, !g_share);
     }
@@ -664,7 +669,7 @@ void InstallSharedReads(UINT ab) {
     AbsJump(sa + 5, reinterpret_cast<uintptr_t>(&Grant));
     memcpy(sb, "\x48\x8D\x54\x24\x08\x49\x89\xD8", 8);  // lea rdx,[rsp+8]; mov r8,rbx
     AbsJump(sb + 8, reinterpret_cast<uintptr_t>(&Check));
-    InterlockedExchange(&g_share, ab ? 0 : 1);
+    InterlockedExchange(&g_share, ab && !Ini("SharedReadsABOnFirst", 0) ? 0 : 1);  // A/B starts off unless asked
     uint8_t pb[8] = {0xE8, 0, 0, 0, 0, 0x90, 0x84, 0xC0}, pa[8];
     const int32_t rb = static_cast<int32_t>(reinterpret_cast<intptr_t>(sb) - static_cast<intptr_t>(g_exe + 0x144E995));
     const int32_t ra = static_cast<int32_t>(reinterpret_cast<intptr_t>(sa) - static_cast<intptr_t>(g_exe + 0x144E626));
@@ -712,7 +717,7 @@ void Install() {
     if (on("OffThreadLog", 1)) InstallOffThreadLog(Ini("LogQueueKB", 2048));
     else Line("OffThreadLog=0: left");
     if (!noDumps) InstallDumpCap(Ini("DumpStackCap", 500));
-    if (pt || !on("SharedReads", 0)) Line(pt ? "SharedReads: off beside Papyrus Tweaks' native speed-up" : "SharedReads=0: left");
+    if (pt || !on("SharedReads", 1)) Line(pt ? "SharedReads: off beside Papyrus Tweaks' native speed-up" : "SharedReads=0: left");
     else InstallSharedReads(Ini("SharedReadsAB", 0));
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     const auto mark = [&](const auto& table, bool callable) {
