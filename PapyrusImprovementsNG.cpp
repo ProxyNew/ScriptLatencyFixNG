@@ -110,7 +110,7 @@ constexpr const char* kLatent[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenu
 constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"}};
 constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "GetActorValuePercentage"},
                                           {"Actor", "GetActorValue"}, {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
-                                          {"Actor", "IsHostileToActor"}, {"Actor", "IsSneaking"},
+                                          {"Actor", "IsSneaking"},
                                           {"ObjectReference", "GetItemCount"}, {"Form", "HasKeyword"}, {"FormList", "GetAt"}};
 // Writers that only check the reference and hand the change on, as the game's own marked AddItem and Enable do: MoveTo,
 // SetPosition and SetAngle queue their functor through QueuePostRenderCall and return latent. Not RemoveSpell: its
