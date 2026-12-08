@@ -58,6 +58,11 @@ to 1, DumpStackCap to 500), and one size (LogQueueKB).
 - `DumpStackCap` (default 500, 1 to 5000): with `NoStackDumps=0`, a stack dump writes at most this many stacks, then logs
   `Papyrus Improvements NG: stack dump wrote <n> stacks, skipped <m> (DumpStackCap=<cap>) in <t> ms`.
 
+- **SharedReads** (off, measuring): a listed read (the Tasklet* read lists and GlobalVariable.GetValue) that a script
+  thread calls on an object another script is running in runs at once beside it instead of waiting a frame for the
+  main thread. Writers, waits, registrations and the object's own script code still wait. Off beside Papyrus Tweaks'
+  native speed-up. SharedReadsAB (seconds, 0 off) flips it on and off on that period and logs each flip, for A/B runs.
+
 The game's code is patched with a single write, so no thread can run a half-written patch.
 
 ## Requirements
@@ -87,6 +92,8 @@ ErrorRepeatCap=10
 OffThreadLog=1
 LogQueueKB=2048
 DumpStackCap=500
+SharedReads=0
+SharedReadsAB=0
 ```
 
 The log, `PapyrusImprovementsNG.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
@@ -105,6 +112,9 @@ log (beside the DLL when that folder is missing): what was installed, then one c
 - A game function another plugin has already hooked is skipped, with a log line. No known mod hooks the ones used here.
 - ErrorRepeatCap: the suppressed count of a site's last second is logged only when that site errors again; more than
   256 sites at once share slots and evict each other (counts restart).
+- SharedReads: two listed reads may run at once on one object. If the game's main-thread script update is seen
+  running during such a read, the lever turns itself off for the session and logs it; a main-thread native that starts
+  after the check is not seen.
 - OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
 
 ## Build

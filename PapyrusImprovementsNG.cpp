@@ -1,12 +1,12 @@
-// Papyrus Improvements NG 0.4.0: an SKSE plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and
+// Papyrus Improvements NG 0.5.0: an SKSE plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
 // TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, TaskletParity, Rollover, ExtraRounds,
-// NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap; FastMode gates every Tasklet*
-// switch and ExtraRounds). With ExtraRounds the VM update job runs up to that many more rounds a frame while calls
-// wait. Log: PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its
-// jmp at 0144E98D) FastMode is off.
+// NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, SharedReads, SharedReadsAB;
+// FastMode gates every Tasklet* switch and ExtraRounds). With ExtraRounds the VM update job runs up to that many more
+// rounds a frame while calls wait. Log: PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus
+// Tweaks' native speed-up (its jmp at 0144E98D) FastMode and SharedReads are off.
 #define NOMINMAX
 #include <windows.h>
 #include <shlobj.h>
@@ -35,6 +35,7 @@ volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unforma
 volatile LONG64 g_queued = 0, g_written = 0, g_logDropped = 0, g_maxUsed = 0;  // OffThreadLog's entries, ring bytes
 volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              // DumpStackCap's
 volatile double g_dumpMsMax = 0;                                                 // written by the dumping thread only
+volatile LONG64 g_grants = 0, g_overlap = 0;  // SharedReads' shared calls, and its overlaps seen (each stops it)
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
 void Line(const char* fmt, ...) {
@@ -66,10 +67,11 @@ DWORD WINAPI CountsLoop(void*) {
     for (;;) {
         Sleep(60000);
         Line("slices rollover=%lld us=%.0f; rounds extra=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log "
-             "queued=%lld written=%lld dropped=%lld max_kb=%u; dumps=%lld stacks=%lld skipped=%lld dump_ms_max=%.1f",
+             "queued=%lld written=%lld dropped=%lld max_kb=%u; dumps=%lld stacks=%lld skipped=%lld dump_ms_max=%.1f; "
+             "shared grants=%lld overlap=%lld",
              g_rollCalls, g_rollTicks * g_msPerTick * 1000, g_extraRounds, g_extraTicks * g_msPerTick * 1000,
              g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
-             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax);
+             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_grants, g_overlap);
     }
 }
 
@@ -374,24 +376,39 @@ uintptr_t Post(uintptr_t logger, const char* text, uint32_t sev) {
     return 0;
 }
 
-// Sends exe+rva to fn through a stub near the image, *orig the trampoline: the first len bytes (whole instructions,
-// position independent, len 5..8) must be check and move to the trampoline. Else nullptr, with the first bytes in why.
-void* Detour(uint32_t rva, const char* check, size_t len, void* fn, void** orig, char (&why)[48]) {
+// 48 bytes of the stub page near the image (rel32 reach), nullptr when no page could be had.
+uint8_t* Stub() {
     static uint8_t* stubs = nullptr;
     for (uintptr_t a = (g_exe - 0x10000000) & ~static_cast<uintptr_t>(0xFFFF); !stubs && a > g_exe - 0x70000000; a -= 0x10000)
         stubs = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(a), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    return stubs ? (stubs += 48) - 48 : nullptr;
+}
+void AbsJump(uint8_t* at, uintptr_t to) { at[0] = 0xFF, at[1] = 0x25, memset(at + 2, 0, 4), memcpy(at + 6, &to, 8); }
+
+// Stores the 8 bytes at exe+rva (8-aligned) in one write, so no thread runs a half-written patch.
+void Store8(uint32_t rva, const uint8_t* bytes) {
+    void* f = reinterpret_cast<void*>(g_exe + rva);
+    DWORD old;
+    VirtualProtect(f, 8, PAGE_EXECUTE_READWRITE, &old);
+    InterlockedExchange64(static_cast<volatile LONG64*>(f), *reinterpret_cast<const LONG64*>(bytes));
+    VirtualProtect(f, 8, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), f, 8);
+}
+
+// Sends exe+rva to fn through a stub near the image, *orig the trampoline: the first len bytes (whole instructions,
+// position independent, len 5..8) must be check and move to the trampoline. Else nullptr, with the first bytes in why.
+void* Detour(uint32_t rva, const char* check, size_t len, void* fn, void** orig, char (&why)[48]) {
     uint8_t* f = reinterpret_cast<uint8_t*>(g_exe + rva);
-    if (!stubs) return strcpy_s(why, " (no stub page)"), nullptr;
     if (memcmp(f, check, len) != 0) {
         for (size_t i = 0; i < len; ++i) snprintf(why + i * 3, 4, " %02X", f[i]);
         return nullptr;
     }
-    uint8_t *jump = stubs, *tramp = stubs + 16;
-    stubs += 48;
-    auto abs = [](uint8_t* at, uintptr_t to) { at[0] = 0xFF, at[1] = 0x25, memset(at + 2, 0, 4), memcpy(at + 6, &to, 8); };
-    abs(jump, reinterpret_cast<uintptr_t>(fn));
+    uint8_t* jump = Stub();
+    if (!jump) return strcpy_s(why, " (no stub page)"), nullptr;
+    uint8_t* tramp = jump + 16;
+    AbsJump(jump, reinterpret_cast<uintptr_t>(fn));
     memcpy(tramp, f, len);
-    abs(tramp + len, g_exe + rva + len);
+    AbsJump(tramp + len, g_exe + rva + len);
     *orig = tramp;  // before the jump is written: a thread entering at once finds it
     const int32_t rel = static_cast<int32_t>(jump - (f + 5));
     uint8_t patch[8];  // function entries are 16-aligned: one 8-byte store, so no thread sees a half-written jump
@@ -399,11 +416,7 @@ void* Detour(uint32_t rva, const char* check, size_t len, void* fn, void** orig,
     patch[0] = 0xE9;
     memcpy(patch + 1, &rel, 4);
     memset(patch + 5, 0x90, len - 5);
-    DWORD old;
-    VirtualProtect(f, 8, PAGE_EXECUTE_READWRITE, &old);
-    InterlockedExchange64(reinterpret_cast<volatile LONG64*>(f), *reinterpret_cast<LONG64*>(patch));
-    VirtualProtect(f, 8, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), f, 8);
+    Store8(rva, patch);
     why[0] = 0;
     return tramp;
 }
@@ -556,6 +569,118 @@ void InstallDumpCap(uint32_t cap) {
     Line("DumpStackCap=%u: installed (dump 0144CF90 hooked)", g_dumpCap);
 }
 
+// --- listed reads share the script object's run lock (SharedReads, SharedReadsAB) --------------------------------------
+// A tasklet's member call whose target Object another stack holds (TryLockForRunning 01423340 fails, +0x18 owner) is
+// queued to the message slice (0144E6E5), a frame later. A native touches no script variable, so for the listed reads
+// (kTasklet, kActorReads, kCheapReads, kParity, kSharedGet) the lock only serializes Papyrus natives on one Object: Grant answers that failed try-lock "taken" for the
+// AttemptCall frame (provisional), and Check, at the frame's callable test, keeps the grant only for a listed,
+// marked, non-latent NativeFunctionBase; else it answers "not callable", which queues the call as the failed lock did.
+// The fake grant takes nothing: every unlock (01423370) is owner-checked, the stack refcount drop inside that branch.
+// Never shared: writers, latent natives, registrations, functors, static calls, an Object whose lock bit 0 is set.
+constexpr const char* kSharedGet[][2] = {{"GlobalVariable", "GetValue"}};  // 00A217F0 writes nothing
+struct Shared { uintptr_t obj, stack; };
+thread_local Shared t_shared = {};
+volatile LONG g_share = 0, g_stopped = 0;  // the lever's arm (SharedReadsAB flips it); stopped: off for the session
+using TryLock = bool (*)(uintptr_t, uintptr_t);
+
+template <class T> bool Listed(const T& table, const char* type, const char* name) {
+    for (const auto& n : table)
+        if (!_stricmp(n[0], type) && !_stricmp(n[1], name)) return true;
+    return false;
+}
+const char* FnString(uintptr_t fn, int slot) {  // IFunction GetName (1), GetObjectTypeName (2): BSFixedString&
+    const auto s = reinterpret_cast<uintptr_t (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + slot * 8))(fn);
+    const char* c = s ? Read<const char*>(s) : nullptr;
+    return c ? c : "";
+}
+
+// Patch A, from the call at 0144E621 (rsp: AttemptCall's frame). Called by address, so a hook on 01423340 chains.
+bool Grant(uintptr_t obj, uintptr_t stack, uintptr_t rsp) {
+    const bool r = reinterpret_cast<TryLock>(g_exe + 0x1423340)(obj, stack);
+    t_shared = {};
+    if (r || !g_share || g_stopped || !Read<uint8_t>(rsp + 0x5168) || Read<uint32_t>(rsp + 0x48) != 0) return r;
+    const uintptr_t f = Read<uintptr_t>(obj + 0x18);  // fromTasklet, a member call; the owner, lock bit 0 clear
+    if (!(f & ~static_cast<uintptr_t>(1)) || (f & 1)) return r;
+    t_shared = {obj, stack};
+    return true;
+}
+
+// Patch B, from the call at 0144E990 (IFunction slot 0x98, CanBeCalledFromTasklets; rsp: AttemptCall's frame).
+bool Check(uintptr_t fn, uintptr_t rsp, uintptr_t stack) {
+    if (!t_shared.obj || t_shared.obj != Read<uintptr_t>(rsp + 0x40) || t_shared.stack != stack)
+        return reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98))(fn);
+    t_shared = {};
+    if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x78) != g_exe + 0x143DC00 || !Read<uint8_t>(fn + 0x41) ||
+        Read<uint8_t>(fn + 0x42))
+        return false;
+    const char *type = FnString(fn, 2), *name = FnString(fn, 1);
+    if (!Listed(kTasklet, type, name) && !Listed(kActorReads, type, name) && !Listed(kCheapReads, type, name) &&
+        !Listed(kParity, type, name) && !Listed(kSharedGet, type, name))
+        return false;
+    // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices; held by another
+    // thread now, a main-thread native may run on this Object beside the read: the lever stops for the session.
+    const LONG owner = Read<LONG>(g_vm + 0x9384);
+    if (owner && owner != static_cast<LONG>(GetCurrentThreadId())) {
+        InterlockedIncrement64(&g_overlap);
+        if (!InterlockedExchange(&g_stopped, 1)) {
+            LARGE_INTEGER q;
+            QueryPerformanceCounter(&q);
+            Line("SharedReads: overlap (VM update on thread %ld during a tasklet read): off for the session qpc=%lld",
+                 owner, q.QuadPart);
+        }
+        return false;
+    }
+    InterlockedIncrement64(&g_grants);
+    return true;
+}
+
+// SharedReadsAB: flips the arm every s seconds (measuring); each flip logged with the raw QueryPerformanceCounter and
+// the local time, which the Papyrus log's lines carry.
+DWORD WINAPI AbLoop(void* s) {
+    for (;;) {
+        LARGE_INTEGER q;
+        QueryPerformanceCounter(&q);
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        Line("share=%ld qpc=%lld time=%02u:%02u:%02u grants=%lld overlap=%lld", g_stopped ? 0 : g_share, q.QuadPart,
+             t.wHour, t.wMinute, t.wSecond, g_grants, g_overlap);
+        if (g_stopped) return 0;
+        Sleep(static_cast<DWORD>(reinterpret_cast<uintptr_t>(s)) * 1000);
+        InterlockedExchange(&g_share, !g_share);
+    }
+}
+
+// Both call sites byte-checked before either is written; B before A, so no grant reaches an unpatched check.
+void InstallSharedReads(UINT ab) {
+    static const uint8_t a[8] = {0xD3, 0xE8, 0x1A, 0x4D, 0xFD, 0xFF, 0x84, 0xC0},  // 0144E620: call 01423340
+        b0[8] = {0x48, 0x8B, 0x4C, 0x24, 0x50, 0x48, 0x8B, 0x01},                     // 0144E988: rcx = fn, rax = vtable
+        b[8] = {0xFF, 0x90, 0x98, 0x00, 0x00, 0x00, 0x84, 0xC0};                      // 0144E990: call [rax+0x98]
+    if (memcmp(reinterpret_cast<void*>(g_exe + 0x144E620), a, 8) || memcmp(reinterpret_cast<void*>(g_exe + 0x144E988), b0, 8) ||
+        memcmp(reinterpret_cast<void*>(g_exe + 0x144E990), b, 8))
+        return void(Line("SharedReads: skipped, 0144E620 or 0144E988/0144E990 is not the game's code"));
+    uint8_t *sa = Stub(), *sb = Stub();
+    if (!sa || !sb) return void(Line("SharedReads: skipped, no stub page"));
+    memcpy(sa, "\x4C\x8D\x44\x24\x08", 5);  // lea r8,[rsp+8]
+    AbsJump(sa + 5, reinterpret_cast<uintptr_t>(&Grant));
+    memcpy(sb, "\x48\x8D\x54\x24\x08\x49\x89\xD8", 8);  // lea rdx,[rsp+8]; mov r8,rbx
+    AbsJump(sb + 8, reinterpret_cast<uintptr_t>(&Check));
+    InterlockedExchange(&g_share, ab ? 0 : 1);
+    uint8_t pb[8] = {0xE8, 0, 0, 0, 0, 0x90, 0x84, 0xC0}, pa[8];
+    const int32_t rb = static_cast<int32_t>(reinterpret_cast<intptr_t>(sb) - static_cast<intptr_t>(g_exe + 0x144E995));
+    const int32_t ra = static_cast<int32_t>(reinterpret_cast<intptr_t>(sa) - static_cast<intptr_t>(g_exe + 0x144E626));
+    memcpy(pb + 1, &rb, 4);
+    memcpy(pa, a, 8);
+    memcpy(pa + 2, &ra, 4);
+    Store8(0x144E990, pb);
+    Store8(0x144E620, pa);
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    Line("SharedReads=1: installed (0144E621, 0144E990) SharedReadsAB=%u qpf=%lld", ab, f.QuadPart);
+    if (!ab) return;
+    if (const HANDLE t = CreateThread(nullptr, 0, &AbLoop, reinterpret_cast<void*>(static_cast<uintptr_t>(ab)), 0, nullptr))
+        CloseHandle(t);
+}
+
 // Runs once both the VM (SKSE's Papyrus callback) and kDataLoaded have been seen, on the thread of the later one.
 void Install() {
     if (!g_vm || !g_dataLoaded || g_installed) return;
@@ -587,6 +712,8 @@ void Install() {
     if (on("OffThreadLog", 1)) InstallOffThreadLog(Ini("LogQueueKB", 2048));
     else Line("OffThreadLog=0: left");
     if (!noDumps) InstallDumpCap(Ini("DumpStackCap", 500));
+    if (pt || !on("SharedReads", 0)) Line(pt ? "SharedReads: off beside Papyrus Tweaks' native speed-up" : "SharedReads=0: left");
+    else InstallSharedReads(Ini("SharedReadsAB", 0));
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     const auto mark = [&](const auto& table, bool callable) {
         for (const auto& n : table) reinterpret_cast<Mark>(vt[25])(g_vm, n[0], "", n[1], callable);
@@ -638,7 +765,7 @@ struct VersionData {
     uint32_t versionIndependenceEx, versionIndependence, compatibleVersions[16], seVersionRequired;
 };
 __declspec(dllexport) VersionData SKSEPlugin_Version = {
-    1, 4u << 16, "PapyrusImprovementsNG", "", "", 1, 0, {(1u << 24) | (6u << 16) | (1170u << 4)}, 0};
+    1, 5u << 16, "PapyrusImprovementsNG", "", "", 1, 0, {(1u << 24) | (6u << 16) | (1170u << 4)}, 0};
 
 struct SKSEInterface {
     uint32_t skseVersion, runtimeVersion, editorVersion, isEditor;
@@ -676,10 +803,10 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         g_log = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     if (skse->runtimeVersion != SKSEPlugin_Version.compatibleVersions[0]) {
-        Line("Papyrus Improvements NG 0.4.0: runtime %08X is not 1.6.1170, nothing installed", skse->runtimeVersion);
+        Line("Papyrus Improvements NG 0.5.0: runtime %08X is not 1.6.1170, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Papyrus Improvements NG 0.4.0 for Skyrim SE 1.6.1170");
+    Line("Papyrus Improvements NG 0.5.0 for Skyrim SE 1.6.1170");
     // ExtraRounds: swapped here, before WinMain copies the job table slot into its job list; Install arms it.
     const UINT rounds = Ini("ExtraRounds", 1);
     auto* slot = reinterpret_cast<uintptr_t*>(g_exe + 0x2011A90);
