@@ -6,7 +6,7 @@ Defaults as measured together in one build (proof jobs 1078, 1079, 1082, 1083, 1
 switch on except TaskletFunctors, ExtraRounds 1, Rollover on, NoStackDumps on, ErrorSkipFormat on, ErrorRepeatCap 10,
 OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
 
-- New SharedReads (off, measuring): a listed read whose object another script holds runs at once on its script thread
+- New SharedReads (on; real-load proof with a save, jobs pvm-04 to pvm-06): a listed read whose object another script holds runs at once on its script thread
   instead of a frame later in the main thread's message slice; checked at the call sites 0144E621 and 0144E990, off
   beside Papyrus Tweaks' native speed-up, and off for the session when the main thread's script update is seen during a
   shared read; while a save freezes the scripts, a read waits as before. SharedReadsAB flips it every N seconds for in-launch A/B runs.
@@ -27,7 +27,7 @@ OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
   GetLinkedRef, GetAngleX/Y/Z.
 - New TaskletRegistrations (on): RegisterForSingleUpdate on effects and forms registers at once, as on aliases;
   TaskletNatives=0 no longer turns it off.
-- New TaskletActorReads (on): ten actor and inventory reads run at once; ForceRefTo, Clear and AddForms then wait a
+- New TaskletActorReads (on): nine actor and inventory reads run at once (IsHostileToActor stays on the main thread); ForceRefTo, Clear and AddForms then wait a
   slice, so nothing writes that data during a read.
 - New TaskletLatent (on): Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and
   effects start their wait or registration at once instead of a slice later.
