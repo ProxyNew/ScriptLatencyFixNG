@@ -112,9 +112,9 @@ log (beside the DLL when that folder is missing): what was installed, then one c
 - A game function another plugin has already hooked is skipped, with a log line. No known mod hooks the ones used here.
 - ErrorRepeatCap: the suppressed count of a site's last second is logged only when that site errors again; more than
   256 sites at once share slots and evict each other (counts restart).
-- SharedReads: two listed reads may run at once on one object. A read is not shared (it waits as before, counted
-  as overlap) while the main thread's script update or a save's script freeze holds the VM; a main-thread native that
-  starts after the check is not seen.
+- SharedReads: two listed reads may run at once on one object. If the game's main-thread script update is seen
+  running during such a read, the lever turns itself off for the session and logs it (overlap); while a save freezes
+  the scripts, a read waits as before (frozen). A main-thread native that starts after the check is not seen.
 - OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
 
 ## Build

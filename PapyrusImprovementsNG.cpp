@@ -35,7 +35,8 @@ volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unforma
 volatile LONG64 g_queued = 0, g_written = 0, g_logDropped = 0, g_maxUsed = 0;  // OffThreadLog's entries, ring bytes
 volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              // DumpStackCap's
 volatile double g_dumpMsMax = 0;                                                 // written by the dumping thread only
-volatile LONG64 g_grants = 0, g_overlap = 0;  // SharedReads' shared calls, and its calls refused as overlaps
+volatile LONG64 g_grants = 0, g_overlap = 0, g_frozen = 0;  // SharedReads' shared calls, update overlaps (each
+// stops it), and calls not shared while a save froze the VM
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
 void Line(const char* fmt, ...) {
@@ -68,10 +69,10 @@ DWORD WINAPI CountsLoop(void*) {
         Sleep(60000);
         Line("slices rollover=%lld us=%.0f; rounds extra=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log "
              "queued=%lld written=%lld dropped=%lld max_kb=%u; dumps=%lld stacks=%lld skipped=%lld dump_ms_max=%.1f; "
-             "shared grants=%lld overlap=%lld",
+             "shared grants=%lld overlap=%lld frozen=%lld",
              g_rollCalls, g_rollTicks * g_msPerTick * 1000, g_extraRounds, g_extraTicks * g_msPerTick * 1000,
              g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
-             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_grants, g_overlap);
+             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_grants, g_overlap, g_frozen);
     }
 }
 
@@ -580,7 +581,7 @@ void InstallDumpCap(uint32_t cap) {
 constexpr const char* kSharedGet[][2] = {{"GlobalVariable", "GetValue"}};  // 00A217F0 writes nothing
 struct Shared { uintptr_t obj, stack; };
 thread_local Shared t_shared = {};
-volatile LONG g_share = 0;  // the lever's arm (SharedReadsAB flips it)
+volatile LONG g_share = 0, g_stopped = 0;  // the lever's arm (SharedReadsAB flips it); stopped: off for the session
 using TryLock = bool (*)(uintptr_t, uintptr_t);
 
 template <class T> bool Listed(const T& table, const char* type, const char* name) {
@@ -598,7 +599,7 @@ const char* FnString(uintptr_t fn, int slot) {  // IFunction GetName (1), GetObj
 bool Grant(uintptr_t obj, uintptr_t stack, uintptr_t rsp) {
     const bool r = reinterpret_cast<TryLock>(g_exe + 0x1423340)(obj, stack);
     t_shared = {};
-    if (r || !g_share || !Read<uint8_t>(rsp + 0x5168) || Read<uint32_t>(rsp + 0x48) != 0) return r;
+    if (r || !g_share || g_stopped || !Read<uint8_t>(rsp + 0x5168) || Read<uint32_t>(rsp + 0x48) != 0) return r;
     const uintptr_t f = Read<uintptr_t>(obj + 0x18);  // fromTasklet, a member call; the owner, lock bit 0 clear
     if (!(f & ~static_cast<uintptr_t>(1)) || (f & 1)) return r;
     t_shared = {obj, stack};
@@ -617,12 +618,21 @@ bool Check(uintptr_t fn, uintptr_t rsp, uintptr_t stack) {
     if (!Listed(kTasklet, type, name) && !Listed(kActorReads, type, name) && !Listed(kCheapReads, type, name) &&
         !Listed(kParity, type, name) && !Listed(kSharedGet, type, name))
         return false;
-    // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices, and a save's stack
-    // freeze takes it too; held by another thread now, a main-thread native may run on this Object beside the read,
-    // so this call is not shared: it queues as the failed lock did (counted as overlap).
+    // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices, which run only while
+    // the VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1). Held by another thread then, a main-thread
+    // native may run on this Object beside the read: the lever stops for the session. Held while a save freezes or
+    // thaws the VM (freeze bookkeeping and stack freezes 0144DDB0, no natives), only this call is not shared.
     const LONG owner = Read<LONG>(g_vm + 0x9384);
     if (owner && owner != static_cast<LONG>(GetCurrentThreadId())) {
+        const uintptr_t freeze = Read<uintptr_t>(g_vm + 0xA0);
+        if (Read<int32_t>(g_vm + 0x939C) != 0 ||
+            reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(freeze) + 8))(freeze)) {
+            InterlockedIncrement64(&g_frozen);
+            return false;
+        }
         InterlockedIncrement64(&g_overlap);
+        if (!InterlockedExchange(&g_stopped, 1))
+            Line("SharedReads: overlap (VM update on thread %ld during a tasklet read): off for the session", owner);
         return false;
     }
     InterlockedIncrement64(&g_grants);
@@ -637,8 +647,8 @@ DWORD WINAPI AbLoop(void* s) {
         QueryPerformanceCounter(&q);
         SYSTEMTIME t;
         GetLocalTime(&t);
-        Line("share=%ld qpc=%lld time=%02u:%02u:%02u grants=%lld overlap=%lld", g_share, q.QuadPart,
-             t.wHour, t.wMinute, t.wSecond, g_grants, g_overlap);
+        Line("share=%ld qpc=%lld time=%02u:%02u:%02u grants=%lld overlap=%lld frozen=%lld", g_stopped ? 0 : g_share, q.QuadPart,
+             t.wHour, t.wMinute, t.wSecond, g_grants, g_overlap, g_frozen);
         Sleep(static_cast<DWORD>(reinterpret_cast<uintptr_t>(s)) * 1000);
         InterlockedExchange(&g_share, !g_share);
     }
