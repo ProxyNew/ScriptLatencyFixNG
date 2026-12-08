@@ -60,8 +60,8 @@ to 1, DumpStackCap to 500), and one size (LogQueueKB).
 
 - **SharedReads** (on): a listed read (the Tasklet* read lists and GlobalVariable.GetValue) that a script
   thread calls on an object another script is running in runs at once beside it instead of waiting a frame for the
-  main thread. Writers, waits, registrations and the object's own script code still wait. Off beside Papyrus Tweaks'
-  native speed-up. SharedReadsAB (seconds, 0 off) flips it on and off on that period and logs each flip, for A/B runs; it starts off, or on with SharedReadsABOnFirst=1.
+  main thread. Writers, waits, registrations and the object's own script code still wait. Off with FastMode=0,
+  so also beside Papyrus Tweaks' native speed-up. SharedReadsAB (seconds, 0 off) flips it on and off on that period and logs each flip, for A/B runs; it starts off, or on with SharedReadsABOnFirst=1.
 
 The game's code is patched with a single write, so no thread can run a half-written patch.
 

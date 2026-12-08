@@ -3,8 +3,8 @@
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
 // TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, TaskletParity, Rollover, ExtraRounds,
-// NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, SharedReads, SharedReadsAB;
-// FastMode gates every Tasklet* switch and ExtraRounds). With ExtraRounds the VM update job runs up to that many more
+// NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, SharedReads, SharedReadsAB,
+// SharedReadsABOnFirst; FastMode gates every Tasklet* switch, ExtraRounds and SharedReads). With ExtraRounds the VM update job runs up to that many more
 // rounds a frame while calls wait. Log: PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus
 // Tweaks' native speed-up (its jmp at 0144E98D) FastMode and SharedReads are off.
 #define NOMINMAX
@@ -620,9 +620,8 @@ bool Check(uintptr_t fn, uintptr_t rsp, uintptr_t stack) {
         return false;
     // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices, which run only while
     // the VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1), the two tests IsCompletelyFrozen 01444A20
-    // also makes. Held by another thread then, a main-thread
-    // native may run on this Object beside the read: the lever stops for the session. Held while a save freezes or
-    // thaws the VM (freeze bookkeeping and stack freezes 0144DDB0, no natives), only this call is not shared.
+    // also makes. Held by another thread then, a main-thread native may run on this Object beside the read: the lever
+    // stops for the session. Held while a save freezes or thaws the VM (freeze bookkeeping and stack freezes 0144DDB0, no natives), only this call is not shared.
     const LONG owner = Read<LONG>(g_vm + 0x9384);
     if (owner && owner != static_cast<LONG>(GetCurrentThreadId())) {
         const uintptr_t freeze = Read<uintptr_t>(g_vm + 0xA0);
@@ -717,7 +716,7 @@ void Install() {
     if (on("OffThreadLog", 1)) InstallOffThreadLog(Ini("LogQueueKB", 2048));
     else Line("OffThreadLog=0: left");
     if (!noDumps) InstallDumpCap(Ini("DumpStackCap", 500));
-    if (pt || !on("SharedReads", 1)) Line(pt ? "SharedReads: off beside Papyrus Tweaks' native speed-up" : "SharedReads=0: left");
+    if (!fast || !on("SharedReads", 1)) Line(fast ? "SharedReads=0: left" : "SharedReads: off with FastMode off");
     else InstallSharedReads(Ini("SharedReadsAB", 0));
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     const auto mark = [&](const auto& table, bool callable) {
