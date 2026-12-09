@@ -5,8 +5,8 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Sixteen switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCap defaults to 10, ExtraRounds
-to 1, DumpStackCap to 500), and one size (LogQueueKB).
+Every switch is on by default except the measuring ones (SharedReadsAB, WritersAB and their OnFirst switches);
+ErrorRepeatCap defaults to 10, ExtraRounds to 1, DumpStackCap to 500, and one size (LogQueueKB).
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
@@ -31,7 +31,7 @@ to 1, DumpStackCap to 500), and one size (LogQueueKB).
   writes that data during a read.
 - `TaskletLatent`: Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and effects
   start their wait or registration at once instead of a slice later, as the game's own Enable does.
-- `TaskletFunctors` (off): ObjectReference.MoveTo, SetPosition, SetAngle, RemoveItem and MoveToMyEditorLocation
+- `TaskletFunctors`: ObjectReference.MoveTo, SetPosition, SetAngle, RemoveItem and MoveToMyEditorLocation
   hand their change to the game at once
   instead of waiting a slice; the game applies it at the same point as before (after the frame's render).
 - `TaskletWriters`: writers that change game data only under a lock, the game's queue or one aligned store
@@ -90,7 +90,7 @@ TaskletNatives=1
 TaskletRegistrations=1
 TaskletActorReads=1
 TaskletLatent=1
-TaskletFunctors=0
+TaskletFunctors=1
 TaskletCheapReads=1
 TaskletParity=1
 ErrorSkipFormat=1

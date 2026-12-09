@@ -6,7 +6,11 @@ Defaults as measured together in one build (proof jobs 1078, 1079, 1082, 1083, 1
 switch on except TaskletFunctors, ExtraRounds 1, Rollover on, NoStackDumps on, ErrorSkipFormat on, ErrorRepeatCap 10,
 OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
 
-- 0.6.0. New TaskletWriters (on, under FastMode): ObjectReference.BlockActivation (the extra-data list's write lock),
+- 0.6.0. TaskletFunctors on by default (MoveTo, SetPosition, SetAngle, RemoveItem, MoveToMyEditorLocation): on
+  and off every 45 s in one launch, the moved calls' queue wait fell to almost none with frame p95 unchanged, no new
+  error, and a save written and its steps run after it (pvm-08a real load order, pvm-08b heavy load at HvLoad 30;
+  RemoveItem's queue wait 324 ms a second to 0).
+- New TaskletWriters (on, under FastMode): ObjectReference.BlockActivation (the extra-data list's write lock),
   Utility.SetINIFloat (one aligned store to a setting the load built) and Actor.RemoveSpell run at once. RemoveSpell
   only queues task 0x5d: its push (00650340 to 0064FF30) always returns 1, and the flag of the inline branch is cleared
   only at a reload (001B9AB0) and after the main loop (00641C60), never inside the script update.

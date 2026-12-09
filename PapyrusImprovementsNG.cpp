@@ -814,7 +814,7 @@ void Install() {
     const bool fast = !pt && on("FastMode", 1);
     const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
                actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
-               functors = fast && on("TaskletFunctors", 0), writers = fast && on("TaskletWriters", 1),
+               functors = fast && on("TaskletFunctors", 1), writers = fast && on("TaskletWriters", 1),
                cheapReads = fast && on("TaskletCheapReads", 1),
                parity = actorReads && on("TaskletParity", 1), rollover = on("Rollover", 1);  // parity needs the guard
     Line("FastMode=%d TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d "
