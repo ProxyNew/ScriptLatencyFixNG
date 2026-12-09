@@ -31,7 +31,7 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   instead of waiting a slice; the game applies it at the same point as before (after the frame's render).
 - `TaskletWriters`: writers that change game data only under a lock, the game's queue or one aligned store
   (ObjectReference.BlockActivation, Utility.SetINIFloat, Actor.RemoveSpell, SKSE's Form.SetWeight, and
-  Location.SetKeywordData under the plugin's own lock) run at once instead of waiting a slice. RemoveSpell still only
+  Location.SetKeywordData under the plugin's own lock, now taken around the whole call) run at once instead of waiting a slice. RemoveSpell still only
   queues the removal, which the game applies where it did before.
 - `TaskletCheapReads`: ten reads that write nothing (Location.IsChild, Weather.GetClassification, SKSE's Form.GetWeight,
   Actor.IsCommandedActor, GetSleepState, ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation,
@@ -41,6 +41,15 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   ObjectReference.GetBaseObject, FormList.GetSize, HasForm, Actor.IsEquipped, GetEquippedWeapon,
   HasMagicEffectWithKeyword, Game.FindClosestActor, FindClosestReferenceOfAnyTypeInList,
   FindRandomReferenceOfAnyTypeInList) run at once. It needs TaskletActorReads, whose guard keeps their writers waiting.
+- `TaskletAudited`: 113 reads and 66 writes (FastMode) a full audit of the game's native functions found safe to run
+  at once: each reads or writes only data no other thread changes during the script update, or only hands its work
+  to the game for later, and none sends a game event that other mods listen to.
+  It also runs 19 guarded rows whose guard is the order ledger (a script's read waits for its own earlier write, as
+  before), and with TaskletActorReads 62 more under the plugin's own lock, which every call of such a native takes, so
+  two scripts never change the same flags at once. SKSE's UI.OpenCustomMenu and CloseCustomMenu, which post to the
+  same UI message queue as the moved menu natives, then wait a slice. With both switches, 27 more (and HasMagicEffectWithKeyword, from TaskletParity) run at once only when
+  their arguments pass a test (the reference is a plain one, its 3D is loaded, the game would queue the work anyway, a
+  bool is true, an owner has the right type), else they wait a slice; SKSE's Form.SetPlayerKnows then waits a slice.
 - Every function above runs at once only during the engine's script update, never in the two later passes where the
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
   something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
@@ -87,6 +96,7 @@ TaskletLatent=1
 TaskletFunctors=1
 TaskletCheapReads=1
 TaskletParity=1
+TaskletAudited=1
 ErrorSkipFormat=1
 ErrorRepeatCap=10
 OffThreadLog=1

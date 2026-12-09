@@ -2,8 +2,8 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletWriters, TaskletCheapReads, TaskletParity, Rollover,
-// NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
+// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletWriters, TaskletCheapReads, TaskletParity, TaskletAudited,
+// Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
 // WritersABOnFirst; FastMode gates every Tasklet* switch, and needs the overlap check, the native-call hook and the
 // VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
 // has no write pending (the order ledger). Log:
@@ -37,7 +37,12 @@ volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              /
 volatile double g_dumpMsMax = 0;                                                 // written by the dumping thread only
 volatile LONG64 g_overlap = 0, g_frozen = 0;  // the overlap check: overlaps seen (the first stops PIN's marks), and
 // PIN-marked calls queued while a save froze the VM
-volatile LONG64 g_guarded = 0;  // guarded reads queued for their arguments (ArgsOk)
+// An argument test at the callable test (TestOk): the guarded reads' (tAvCur..tDistance) and batch 2d's; a refusal
+// queues the call (counted by test).
+enum Test : uint8_t { tNone, tQueue, tQueueSelf, tSelf, tArg0, tArg0OrNone, tNotPlayer, tCombat, t3D, tTrue0, tNpc0,
+                      tFaction0, tAvSet, tAlpha, tOutfit, tShader, tSky, tCellOwner, tAvCur, tAvMax, tAvPct, tDistance,
+                      kTests };
+volatile LONG64 g_refused[kTests] = {};
 volatile LONG64 g_ordered = 0;  // PIN-marked calls the order ledger queued (their stack had a write pending)
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
@@ -74,7 +79,12 @@ DWORD WINAPI CountsLoop(void*) {
              "overlap=%lld frozen=%lld ordered=%lld guarded=%lld",
              g_rollCalls, g_rollTicks * g_msPerTick * 1000,
              g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
-             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen, g_ordered, g_guarded);
+             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen, g_ordered,
+             g_refused[tAvCur] + g_refused[tAvMax] + g_refused[tAvPct] + g_refused[tDistance]);
+        char b[512];
+        int at = 0;
+        for (int t = 1; t < kTests; ++t) at += sprintf_s(b + at, sizeof b - at, " %lld", g_refused[t]);
+        Line("2d refused (by test, TestOk order):%s", b);
     }
 }
 
@@ -120,8 +130,14 @@ constexpr size_t kRegisterAB = 2;
 constexpr const char* kLatent[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenuMode"}, {"Utility", "WaitGameTime"},
                                       {"Form", "RegisterForSingleUpdateGameTime"},
                                       {"ActiveMagicEffect", "RegisterForSingleUpdateGameTime"}};
-// The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data.
-constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"}};
+// Natives kept queued whatever their registration. The only inline writers of what kActorReads reads, unmarked first,
+// so no tasklet writes that data; SKSE's UI.OpenCustomMenu
+// and CloseCustomMenu post to the UI message queue's unlocked pool (UIMessageQueue::AddMessage 001AF260, count +0x378)
+// from tasklets, as the UI rows under PIN's lock (kLockWrites) now do: queued, they post only in the message slice.
+// SKSE's Form.SetPlayerKnows changes a form's flags +0x10 without a lock, as k2d's Delete, IgnoreFriendlyHits,
+// SetDestroyed and PlayGamebryoAnimation do under PIN's lock.
+constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"},
+                                      {"UI", "OpenCustomMenu"}, {"UI", "CloseCustomMenu"}, {"Form", "SetPlayerKnows"}};
 // GetActorValue, GetActorValuePercentage and GetActorValueMax are guarded reads (kAvReads).
 constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"},
                                           {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
@@ -149,10 +165,10 @@ constexpr const char* kWriters[][2] = {
     {"Actor", "RemoveSpell"},
     // SKSE (papyrus_Form): an RTTI cast to TESWeightForm, one aligned float store at +0x08, no AddChange
     {"Form", "SetWeight"}};
-// With TaskletWriters and the guard below in place: Location.SetKeywordData (009FF8A0) tail-jumps to 00294F80, which
+// With TaskletWriters, under PIN's lock (kPX): Location.SetKeywordData (009FF8A0) tail-jumps to 00294F80, which
 // grows the array at Location+0xD0 with no lock. One form can carry two Location script objects (Bind 01449150 does
-// not check for one of the same type) and run locks are per object, so two tasklets could grow it at once; the guard
-// takes one lock around it. Its readers (GetKeywordData, conditions) run outside the tasklet pass or queued, and the
+// not check for one of the same type) and run locks are per object, so two tasklets could grow it at once. Its
+// reader GetKeywordData runs under the lock shared (TaskletAudited and TaskletActorReads), conditions outside the tasklet pass, and the
 // message slice never overlaps a tasklet (probe overlap=0, pvm-09). Not proven [l]: conditions on the loader threads
 // (00DFE5F0, 0018F810) reading +0xD0 beside it, a race the queued call already had.
 constexpr const char* kGuarded[][2] = {{"Location", "SetKeywordData"}};
@@ -180,13 +196,134 @@ constexpr const char* kCheapReads[][2] = {{"Location", "IsChild"}, {"Weather", "
 constexpr const char* kParity[][2] = {{"Cell", "IsAttached"}, {"ObjectReference", "GetBaseObject"},
                                       {"FormList", "GetSize"}, {"FormList", "HasForm"}, {"Actor", "IsEquipped"},
                                       {"Actor", "GetEquippedWeapon"},
-                                      {"Actor", "HasMagicEffectWithKeyword"}, {"Game", "FindClosestActor"},
+                                      {"Game", "FindClosestActor"},
                                       {"Game", "FindClosestReferenceOfAnyTypeInList"},
                                       {"Game", "FindRandomReferenceOfAnyTypeInList"}};
+// Not Game.GetGameSettingString: SKSE's Game.SetGameSettingString runs on tasklets and frees the old string.
+// TaskletAudited: natives the precise native audit (9 Dec) rated MOVE with no guard and found to dispatch no engine
+// event inline (static reach of direct calls; for the writes the finding is rated certain): each reads or writes
+// only data no thread beside the section changes unordered, by the single-word rule or under the lock its writers
+// take, or only posts its work (task queue, functor, save request). Reads first; writes are kWrite for the order ledger.
+// Not here: rows with a guard, writes whose no-dispatch finding is only likely (a vtable call not followed), and
+// Actor.SetSubGraphFloatVariable (the graph's variable set is created on loader threads, published before filled).
+constexpr const char* kAuditReads[][2] = {
+    {"ActiveMagicEffect", "GetBaseObject"}, {"ActiveMagicEffect", "GetCasterActor"},
+    {"ActiveMagicEffect", "GetTargetActor"}, {"Actor", "CanFlyHere"}, {"Actor", "GetCrimeFaction"},
+    {"Actor", "GetCurrentPackage"}, {"Actor", "GetDialogueTarget"}, {"Actor", "GetEquippedItemType"},
+    {"Actor", "GetEquippedShout"}, {"Actor", "GetEquippedSpell"}, {"Actor", "GetFlyingState"},
+    {"Actor", "GetForcedLandingMarker"}, {"Actor", "GetHighestRelationshipRank"}, {"Actor", "GetKiller"},
+    {"Actor", "GetLevel"}, {"Actor", "GetLeveledActorBase"}, {"Actor", "GetLightLevel"},
+    {"Actor", "GetLowestRelationshipRank"}, {"Actor", "GetNoBleedoutRecovery"}, {"Actor", "GetPlayerControls"},
+    {"Actor", "GetRace"}, {"Actor", "GetRelationshipRank"}, {"Actor", "GetVoiceRecoveryTime"},
+    {"Actor", "HasAssociation"}, {"Actor", "HasFamilyRelationship"}, {"Actor", "HasParentRelationship"},
+    {"Actor", "HasPerk"}, {"Actor", "IsAlarmed"}, {"Actor", "IsAlerted"}, {"Actor", "IsArrested"},
+    {"Actor", "IsArrestingTarget"}, {"Actor", "IsBeingRidden"}, {"Actor", "IsChild"}, {"Actor", "IsDetectedBy"},
+    {"Actor", "IsDoingFavor"}, {"Actor", "IsFlying"}, {"Actor", "IsGhost"}, {"Actor", "IsGuard"},
+    {"Actor", "IsOnMount"}, {"Actor", "IsPlayerTeammate"}, {"Actor", "IsPlayersLastRiddenHorse"},
+    {"Actor", "IsSprinting"}, {"Actor", "IsTrespassing"}, {"ActorBase", "GetClass"}, {"ActorBase", "GetDeadCount"},
+    {"ActorBase", "GetGiftFilter"}, {"ActorBase", "GetRace"}, {"ActorBase", "GetSex"}, {"ActorBase", "IsEssential"},
+    {"ActorBase", "IsInvulnerable"}, {"ActorBase", "IsProtected"}, {"ActorBase", "IsUnique"},
+    {"Armor", "GetWarmthRating"}, {"Debug", "GetConfigName"}, {"Debug", "GetPlatformName"},
+    {"Debug", "GetVersionNumber"}, {"Enchantment", "IsHostile"}, {"Faction", "GetReaction"},
+    {"Faction", "GetStolenItemValueCrime"}, {"Faction", "GetStolenItemValueNoCrime"},
+    {"Faction", "IsFactionInCrimeGroup"}, {"Faction", "IsPlayerExpelled"}, {"Form", "GetFormID"},
+    {"Form", "GetGoldValue"}, {"FormList", "Find"}, {"Game", "GetGameSettingFloat"}, {"Game", "GetGameSettingInt"},
+    {"Game", "GetPlayerGrabbedRef"}, {"Game", "GetPlayersLastRiddenHorse"},
+    {"Game", "GetSunPositionY"}, {"Game", "GetSunPositionZ"}, {"Game", "IsActivateControlsEnabled"},
+    {"Game", "IsCamSwitchControlsEnabled"}, {"Game", "IsFastTravelControlsEnabled"},
+    {"Game", "IsFightingControlsEnabled"}, {"Game", "IsJournalControlsEnabled"},
+    {"Game", "IsLookingControlsEnabled"}, {"Game", "IsMenuControlsEnabled"}, {"Game", "IsMovementControlsEnabled"},
+    {"Game", "IsPlayerSungazing"}, {"Game", "IsSneakingControlsEnabled"}, {"Game", "IsWordUnlocked"},
+    {"Ingredient", "IsHostile"}, {"Light", "GetWarmthRating"}, {"Location", "HasCommonParent"},
+    {"Location", "IsCleared"}, {"Location", "IsLoaded"}, {"MagicEffect", "GetAssociatedSkill"},
+    {"ObjectReference", "CanFastTravelToMarker"}, {"ObjectReference", "GetActorOwner"},
+    {"ObjectReference", "GetCurrentDestructionStage"}, {"ObjectReference", "GetFactionOwner"},
+    {"ObjectReference", "GetKey"}, {"ObjectReference", "GetNthLinkedRef"}, {"ObjectReference", "GetScale"},
+    {"ObjectReference", "GetVoiceType"}, {"ObjectReference", "HasRefType"},
+    {"ObjectReference", "IsActivationBlocked"}, {"ObjectReference", "IsDeleted"},
+    {"ObjectReference", "IsFurnitureInUse"}, {"ObjectReference", "IsIgnoringFriendlyHits"},
+    {"ObjectReference", "IsInDialogueWithPlayer"}, {"ObjectReference", "IsMapMarkerVisible"},
+    {"Package", "GetOwningQuest"}, {"Potion", "IsHostile"}, {"Scene", "GetOwningQuest"},
+    {"Scene", "IsActionComplete"}, {"Scene", "IsPlaying"}, {"Spell", "IsHostile"}, {"TopicInfo", "GetOwningQuest"},
+    {"Utility", "GameTimeToString"}, {"Utility", "IsInMenuMode"}, {"Weather", "GetSkyMode"}};
+constexpr const char* kAuditWrites[][2] = {
+    {"Actor", "AllowPCDialogue"}, {"Actor", "DispelSpell"}, {"Actor", "SetAlert"}, {"Actor", "SetVoiceRecoveryTime"},
+    {"Cell", "SetFogColor"}, {"Cell", "SetFogPlanes"}, {"Cell", "SetFogPower"}, {"Debug", "QuitGame"},
+    {"Debug", "SetFootIK"}, {"Debug", "SetGodMode"}, {"Game", "RequestAutosave"}, {"Game", "RequestSave"},
+    {"Game", "SetAllowFlyingMountLandingRequests"}, {"Game", "SetCameraTarget"}, {"Game", "SetInChargen"},
+    {"Game", "SetSittingRotation"}, {"Game", "SetSunGazeImageSpaceModifier"}, {"Game", "ShakeController"},
+    {"Topic", "Add"}, {"Weather", "ForceActive"}};
+// Batch 1b: writes whose code was read through every vtable and function-pointer call for the object types a script
+// can pass (no inline event): QueuePostRenderCall functors, task-queue and story-event posts, the audio message queue,
+// and LOS, sleep and tracked-stats registrations (handle policy and the VM's registration sets). Not
+// Debug.PlayerMoveToAndWait (writes the player's move request field by field unlocked), Game.RequestModel (two
+// resource vfuncs unresolved), RemoveDependentAnimatedObjectReference (can add a ragdoll to the Havok world inline).
+constexpr const char* kAuditWrites1b[][2] = {
+    {"ActiveMagicEffect", "RegisterForLOS"}, {"ActiveMagicEffect", "RegisterForSingleLOSGain"},
+    {"ActiveMagicEffect", "RegisterForSingleLOSLost"}, {"ActiveMagicEffect", "RegisterForSleep"},
+    {"ActiveMagicEffect", "RegisterForTrackedStatsEvent"}, {"ActiveMagicEffect", "UnregisterForLOS"},
+    {"ActiveMagicEffect", "UnregisterForSleep"}, {"ActiveMagicEffect", "UnregisterForTrackedStatsEvent"},
+    {"Actor", "AttachAshPile"}, {"Actor", "MoveToPackageLocation"}, {"Actor", "RemovePerk"}, {"Actor", "Resurrect"},
+    {"Actor", "SetForcedLandingMarker"}, {"Actor", "StartCombat"},
+    {"Cell", "Reset"}, {"Debug", "DebugChannelNotify"}, {"Faction", "SendPlayerToJail"}, {"Form", "PlayerKnows"},
+    {"Form", "RegisterForLOS"}, {"Form", "RegisterForSingleLOSGain"}, {"Form", "RegisterForSingleLOSLost"},
+    {"Form", "RegisterForSleep"}, {"Form", "RegisterForTrackedStatsEvent"}, {"Form", "UnregisterForLOS"},
+    {"Form", "UnregisterForSleep"}, {"Form", "UnregisterForTrackedStatsEvent"},
+    {"Game", "AddHavokBallAndSocketConstraint"}, {"Game", "QueryStat"}, {"Game", "RemoveHavokConstraints"},
+    {"Game", "UsingGamepad"}, {"Keyword", "SendStoryEvent"}, {"Keyword", "SendStoryEventAndWait"},
+    {"ObjectReference", "AddDependentAnimatedObjectReference"}, {"ObjectReference", "ApplyHavokImpulse"},
+    {"ObjectReference", "DamageObject"}, {"ObjectReference", "DropObject"},
+    {"ObjectReference", "ForceAddRagdollToWorld"}, {"ObjectReference", "ForceRemoveRagdollFromWorld"},
+    {"ObjectReference", "Reset"}, {"ObjectReference", "SetAnimationVariableBool"}, {"ObjectReference", "SetScale"},
+    {"ObjectReference", "TetherToHorse"}, {"Sound", "SetInstanceVolume"}, {"Sound", "StopInstance"},
+    {"Utility", "SetINIBool"}, {"Utility", "SetINIInt"}};
+// Batch 2a: rows the audit rated MOVE+GUARD whose guard is the order ledger (TaskletAudited) or PIN's lock (also
+// TaskletActorReads, whose kSerial keeps ReferenceAlias.ForceRefTo and Clear queued). Ledger rows: the guard is "queue while
+// a task this stack posted is pending" (RemoveSpell, DispelSpell, Delete, ForceActive's weather task), which the
+// ledger already gives each stack; another script's pending task is the order vanilla also gives two scripts.
+constexpr const char* kLedgerReads[][2] = {
+    {"Actor", "GetCombatState"}, {"Actor", "GetSitState"}, {"Actor", "HasMagicEffect"}, {"Actor", "IsBleedingOut"},
+    {"Actor", "IsEssential"}, {"Actor", "IsInKillMove"}, {"Actor", "IsUnconscious"}, {"Location", "GetRefTypeAliveCount"},
+    {"Location", "GetRefTypeDeadCount"}, {"ObjectReference", "HasEffectKeyword"}, {"ObjectReference", "IsDisabled"},
+    {"ObjectReference", "IsFurnitureMarkerInUse"}, {"Weather", "FindWeather"}, {"Weather", "GetCurrentWeatherTransition"},
+    {"Weather", "GetOutgoingWeather"}};
+constexpr const char* kLedgerWrites[][2] = {{"EffectShader", "Stop"}, {"Game", "CalculateFavorCost"},
+    {"ObjectReference", "SetMotionType"}, {"VisualEffect", "Stop"}};
+// Lock rows: every other accessor of their data is one of these natives (or runs outside the section), so PIN's lock
+// around each call (NativeCall, on every path) serialises them: writers exclusive (kPX), readers shared (kPS). The
+// deferred-kill pair and the +0x204 bribe/intimidate group, the actor base's +0x38 flags, the player-teammate,
+// ghost, expression, stealth-meter, attack-on-sight and bleedout-dialogue flags, the location's cleared flag and
+// keyword data, the debug toggles, and the actor-cause list. Batch 2b: the player's perk points and fast-travel bit, the
+// char-gen precache arrays, the image-space modifier list (TES+0x108), ingredients' known-effect bits, the scripted
+// music arrays, a quest's +0xDC flags and instance text, a spell's queued file, the sky's override release, actor
+// state +0xCC; readers: the crime gold map. Not FormList's and the leveled lists' writers: SKSE's FormList.ToArray
+// and leveled-list getters run on tasklets and walk the arrays those grow and free. Batch 2c: the natives that post to
+// the UI message queue, whose slot pool AddMessage (001AF260) fills without a lock; the main thread posts none during
+// the section, and every other game poster stays queued (Debug.Notification, Message.Show, the quest objective rows).
+constexpr const char* kLockWrites[][2] = {
+    {"Actor", "AllowBleedoutDialogue"}, {"Actor", "EndDeferredKill"}, {"Actor", "SetAttackActorOnSight"},
+    {"Actor", "SetBribed"}, {"Actor", "SetExpressionOverride"}, {"Actor", "SetGhost"}, {"Actor", "SetIntimidated"},
+    {"Actor", "SetNotShowOnStealthMeter"}, {"Actor", "SetPlayerTeammate"}, {"Actor", "StartDeferredKill"},
+    {"ActorBase", "SetEssential"}, {"ActorBase", "SetInvulnerable"}, {"ActorBase", "SetProtected"},
+    {"Debug", "ToggleCollisions"}, {"Debug", "ToggleMenus"}, {"Location", "SetCleared"},
+    {"ObjectReference", "SetActorCause"}, {"Actor", "SetHeadTracking"}, {"Game", "AddPerkPoints"},
+    {"Game", "EnableFastTravel"}, {"Game", "PrecacheCharGen"}, {"Game", "PrecacheCharGenClear"},
+    {"ImageSpaceModifier", "Apply"}, {"ImageSpaceModifier", "ApplyCrossFade"}, {"ImageSpaceModifier", "PopTo"},
+    {"ImageSpaceModifier", "Remove"}, {"ImageSpaceModifier", "RemoveCrossFade"}, {"Ingredient", "LearnAllEffects"},
+    {"Ingredient", "LearnEffect"}, {"Ingredient", "LearnNextEffect"}, {"MusicType", "Add"}, {"MusicType", "Remove"},
+    {"Quest", "SetActive"}, {"Quest", "Stop"}, {"Quest", "UpdateCurrentInstanceGlobal"}, {"Spell", "Preload"},
+    {"Weather", "ReleaseOverride"}, {"Actor", "OpenInventory"}, {"Actor", "ShowBarterMenu"}, {"Actor", "ShowGiftMenu"},
+    {"Debug", "MessageBox"}, {"Game", "FadeOutGame"}, {"Game", "HideTitleSequenceMenu"}, {"Game", "QuitToMainMenu"},
+    {"Game", "SetHudCartMode"}, {"Game", "ShowLimitedRaceMenu"}, {"Game", "ShowRaceMenu"}, {"Game", "ShowTrainingMenu"},
+    {"Game", "StartTitleSequence"}, {"Message", "ResetHelpMessage"}, {"Message", "ShowAsHelpMessage"},
+    {"ObjectReference", "AddToMap"}, {"ObjectReference", "EnableFastTravel"}};
+constexpr const char* kLockReads[][2] = {{"Actor", "IsBribed"}, {"Actor", "IsIntimidated"}, {"Location", "GetKeywordData"},
+    {"Faction", "GetCrimeGold"}, {"Faction", "GetCrimeGoldNonViolent"}, {"Faction", "GetCrimeGoldViolent"},
+    {"Faction", "GetInfamy"}, {"Faction", "GetInfamyNonViolent"}, {"Faction", "GetInfamyViolent"}};
 // Natives the game itself marks callable that change no game state, so calling one leaves no write pending for the
 // order ledger (below). The game's other marks (AddItem, Enable, Disable, Spell.Cast, GlobalVariable.SetValue, alias
 // and registration writers) count as writes, as does every native not listed here or in PIN's read tables.
-// Guarded reads (ArgsOk): inline only when the call's arguments show none of the exposure below; else queued.
+// Guarded reads (TestOk's tAvCur..tDistance): inline only when the call's arguments show none of the exposure below; else queued.
 // Actor values: a cached value's getter refreshes a stale cache entry (float, then a dirty byte cleared) unlocked
 // (006B2230 > 007261D0 for AVs with info flag bit 18; 006B23A0 > 00726260, bit 19), and 007261A0 reads the float
 // before the byte, so a reader beside a refresh can take the stale float as current. Their invalidators 007260E0 and
@@ -603,19 +740,43 @@ void InstallDumpCap(uint32_t cap) {
 volatile LONG g_stopped = 0;  // the check saw an overlap, or the ledger was full: PIN's marks off for the session
 volatile bool g_ready = false;  // the kinds below are recorded
 // Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture), with its kind.
-// kNeutral: registrations and waits; kAvCur..kDistance: guarded reads (reads for the ledger, ArgsOk at the check)
-enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind, kAvCur, kAvMax, kAvPct, kDistance };
-struct KindSlot { uintptr_t fn; uint8_t kind; };
+// kNeutral: registrations and waits
+enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind };
+enum Guard : uint8_t { kPX = 1, kPS = 2 };  // PIN's lock around the call: exclusive, shared
+struct KindSlot { uintptr_t fn; uint8_t kind, guard, test; };
+// Batch 2d rows (PLAN-2d.md): each with its argument test and, where it shares data with another moved row, PIN's lock.
+// Marked with kLockWrites (TaskletAudited and TaskletActorReads). Not moved: SetSubGraphFloatVariable and
+// SetAnimationVariableInt (their graph-variable write AB32B0 was seen once on a loader thread, caller unknown),
+// ProcessTrapHit (other callers of its hit path not enumerated), ForceFirstPerson (PapyrusUtil switches the camera's
+// state on tasklets), AddPerk and StartCannibal (the test passes only where the native does nothing).
+struct Row2d { const char* script; const char* name; uint8_t kind, guard, test; };
+constexpr Row2d k2d[] = {
+    {"Actor", "ClearExtraArrows", kWrite, 0, tQueue}, {"Game", "ClearTempEffects", kWrite, 0, tQueue},
+    {"Weapon", "Fire", kWrite, 0, tQueue}, {"ObjectReference", "Delete", kWrite, kPX, tQueueSelf},
+    {"ObjectReference", "PlayTerrainEffect", kWrite, 0, tQueueSelf},
+    {"ObjectReference", "CreateDetectionEvent", kWrite, kPX, tSelf},
+    {"ObjectReference", "IgnoreFriendlyHits", kWrite, kPX, tSelf},
+    {"ObjectReference", "PlayGamebryoAnimation", kWrite, kPX, tSelf}, {"ObjectReference", "SetDestroyed", kWrite, kPX, tSelf},
+    {"ObjectReference", "SetNoFavorAllowed", kWrite, kPX, tNone}, {"Game", "FastTravel", kWrite, kPX, tArg0},
+    {"Game", "ShakeCamera", kWrite, kPX, tArg0OrNone}, {"Actor", "HasLOS", kRead, kPX, tNotPlayer},
+    {"Actor", "StopCombat", kWrite, kPX, tCombat}, {"Actor", "ClearExpressionOverride", kWrite, 0, t3D},
+    {"Actor", "SendLycanthropyStateChanged", kWrite, 0, t3D}, {"Actor", "SendVampirismStateChanged", kWrite, 0, t3D},
+    {"Actor", "HasMagicEffectWithKeyword", kRead, 0, t3D}, {"Actor", "EnableAI", kWrite, 0, tTrue0},
+    {"Actor", "SetNoBleedoutRecovery", kWrite, kPX, tTrue0}, {"ObjectReference", "SetActorOwner", kWrite, 0, tNpc0},
+    {"ObjectReference", "SetFactionOwner", kWrite, 0, tFaction0}, {"Actor", "SetActorValue", kWrite, 0, tAvSet},
+    {"Actor", "SetAlpha", kWrite, 0, tAlpha}, {"ActorBase", "SetOutfit", kWrite, 0, tOutfit},
+    {"EffectShader", "Play", kWrite, 0, tShader}, {"Weather", "SetActive", kWrite, kPX, tSky},
+    {"Cell", "GetFactionOwner", kRead, 0, tCellOwner}};
 KindSlot g_kinds[512];  // open addressing; about 100 used, written only before g_ready
 size_t KindHash(uintptr_t fn) { return (fn >> 4) * 0x9E3779B97F4A7C15ull >> 55; }
-void AddKind(uintptr_t fn, uint8_t k) {
+void AddKind(uintptr_t fn, uint8_t k, uint8_t g, uint8_t t) {
     for (size_t i = KindHash(fn);; i = (i + 1) & 511)
-        if (!g_kinds[i].fn || g_kinds[i].fn == fn) return void(g_kinds[i] = {fn, k});
+        if (!g_kinds[i].fn || g_kinds[i].fn == fn) return void(g_kinds[i] = {fn, k, g, t});
 }
-uint8_t KindOf(uintptr_t fn) {
+KindSlot KindOf(uintptr_t fn) {
     for (size_t i = KindHash(fn); g_kinds[i].fn; i = (i + 1) & 511)
-        if (g_kinds[i].fn == fn) return g_kinds[i].kind;
-    return kOther;
+        if (g_kinds[i].fn == fn) return g_kinds[i];
+    return {fn, kOther, 0, 0};
 }
 // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices, which run only while the
 // VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1), the two tests IsCompletelyFrozen 01444A20 also
@@ -677,14 +838,27 @@ bool Ledger(uintptr_t stack, LONG until) {
 // AttemptFunctionCall's call of the function itself (0144EAF6, call [rax+0x78], IFunction::Call), on every path a
 // native runs: inline on a tasklet, the message slice, and a call the slice suspended and the resume share runs later
 // (0144F8A0). A native that may write marks its stack: inline in the section for this epoch (Job_Post_process applies
-// it before the next), anywhere else through the next epoch.
+// it before the next), anywhere else through the next epoch. A kPX or kPS native runs under PIN's lock, on every path;
+// the lock is outermost (taken before any engine lock the native takes) and a thread already holding it does not take
+// it again, so it cannot deadlock.
 using Call = int (*)(uintptr_t, uintptr_t*, void*, void*, uint8_t);
+SRWLOCK g_pinLock = SRWLOCK_INIT;
+thread_local bool t_pinLock = false;
 int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t tasklet) {
+    const Call call = reinterpret_cast<Call>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x78));
+    uint8_t guard = 0;
     if (g_ready && Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) != g_exe + 0x14796D0) {  // not a script function
-        const uint8_t kind = KindOf(fn);
-        if (kind == kOther || kind == kWrite) Ledger(*stack, g_epoch + !g_inSection);
+        const KindSlot k = KindOf(fn);
+        if (k.kind == kOther || k.kind == kWrite) Ledger(*stack, g_epoch + !g_inSection);
+        guard = t_pinLock ? 0 : k.guard;
     }
-    return reinterpret_cast<Call>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x78))(fn, stack, logger, vm, tasklet);
+    if (!guard) return call(fn, stack, logger, vm, tasklet);
+    t_pinLock = true;
+    guard & kPX ? AcquireSRWLockExclusive(&g_pinLock) : AcquireSRWLockShared(&g_pinLock);
+    const int r = call(fn, stack, logger, vm, tasklet);
+    guard & kPX ? ReleaseSRWLockExclusive(&g_pinLock) : ReleaseSRWLockShared(&g_pinLock);
+    t_pinLock = false;
+    return r;
 }
 // 0144EAF2 lea rdx,[rbp-0x80] (the stack's smart pointer) and 0144EAF6 call [rax+0x78] become a call to a stub that
 // repeats the lea and jumps to NativeCall (the fifth argument stays at [rsp+0x28]); two nops pad to 0144EAF9.
@@ -720,30 +894,82 @@ uintptr_t VarObject(uintptr_t var) {
     const uintptr_t t = Read<uintptr_t>(var);
     return t >= 16 && !(t & 1) ? Read<uintptr_t>(var + 8) : 0;
 }
-// The guarded reads' arguments, from AttemptFunctionCall's frame at the callable test (rbp as set at 0144E380): the
-// self object at rbp-0xC0, the argument array (Variables of 0x10 bytes) at rbp-0x60 with its count at rbp-0x50, as
-// 01461D00 reads them next. Anything not positively identified queues.
-bool ArgsOk(uint8_t kind, uintptr_t rbp) {
-    const uintptr_t args = Read<uintptr_t>(rbp - 0x60);
-    if (!args || Read<uint32_t>(rbp - 0x50) != 1) return false;
-    const uintptr_t self = ObjectForm(Read<uintptr_t>(rbp - 0xC0));
-    const auto plain = [](uintptr_t f) { return f && (Read<uint8_t>(f + 0x1A) == 0x3D || Read<uint8_t>(f + 0x1A) == 0x3E); };
-    if (kind == kDistance) return plain(self) && plain(ObjectForm(VarObject(args)));
+// Arg 0 names an actor value of an actor self (not DamageResist 0x1F or InventoryWeight 0x27): the value, else -1.
+int AvArg(uintptr_t args, uintptr_t self) {
     const char* name = Read<uintptr_t>(args) == 2 ? Read<const char*>(args + 8) : nullptr;  // a string Variable
-    if (!name || !self || Read<uint8_t>(self + 0x1A) != 0x3E) return false;
+    if (!name || !self || Read<uint8_t>(self + 0x1A) != 0x3E) return -1;
     const int av = reinterpret_cast<int (*)(const char*)>(g_exe + 0x43BEA0)(name);  // LookupActorValueByName, 0xA4: none
-    if (av < 0 || av >= 0xA4 || av == 0x1F || av == 0x27) return false;
+    return av < 0 || av >= 0xA4 || av == 0x1F || av == 0x27 ? -1 : av;
+}
+uint32_t AvFlags(int av) { return Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(g_exe + 0x20F6310) + 8 + av * 8) + 0x60); }
+// The actor's cache entries for av are clean or absent, so the getters store nothing.
+bool AvClean(uintptr_t self, int av, uint8_t t) {  // t: tAvCur, tAvMax or tAvPct
     const uintptr_t process = Read<uintptr_t>(self + 0xB8 + 0x40);  // the actor's ActorValueOwner +0x40, as 006B2230
     const uintptr_t caches = process ? Read<uintptr_t>(process + 0x50) : 0;
     if (!caches) return true;  // no caches: the getters compute and store nothing
-    const uint32_t flags = Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(g_exe + 0x20F6310) + 8 + av * 8) + 0x60);
+    const uint32_t flags = AvFlags(av);
     const auto stale = [&](int bit, uintptr_t index, uintptr_t at) {  // index table, entry array at caches+at
         if (!(flags >> bit & 1)) return false;
         const int32_t i = Read<int32_t>(g_exe + index + av * 4);
         const uintptr_t entries = Read<uintptr_t>(caches + at);
         return i < 0 || !entries || Read<uint8_t>(entries + static_cast<uintptr_t>(i) * 8 + 4) != 0;
     };
-    return !(kind != kAvMax && stale(18, 0x319B0E0, 0x30)) && !(kind != kAvCur && stale(19, 0x319B370, 0x48));
+    return !(t != tAvMax && stale(18, 0x319B0E0, 0x30)) && !(t != tAvCur && stale(19, 0x319B370, 0x48));
+}
+
+// The arguments come from AttemptFunctionCall's frame at the callable test (rbp as set at 0144E380): the self object at
+// rbp-0xC0, the argument array (Variables of 0x10 bytes) at rbp-0x60 with its count at rbp-0x50, as 01461D00 reads
+// them next. Anything not positively identified queues. Batch 2d's tests (PLAN-2d.md cites each): ShouldUseTaskQueue 006D1EE0 (reads a mode, its own TLS and a mask; a tasklet
+// may call it), a plain reference (as GetDistance's), Is3DLoaded's own test (00A2D550: Get3D, vfunc +0x380, non-null), the
+// player's form ID 0x14, a bool Variable (type 5, value qword at +8, 009F8180), the owner types NPC_ 0x2B and FACT 0x0B.
+bool TestOk(uint8_t t, uintptr_t rbp) {
+    const auto queues = [] { return reinterpret_cast<bool (*)()>(g_exe + 0x6D1EE0)(); };
+    if (t == tQueue) return queues();
+    const uintptr_t args = Read<uintptr_t>(rbp - 0x60);
+    const uint32_t n = args ? Read<uint32_t>(rbp - 0x50) : 0;
+    const uintptr_t self = ObjectForm(Read<uintptr_t>(rbp - 0xC0));
+    const auto type = [](uintptr_t f) { return f ? Read<uint8_t>(f + 0x1A) : uint8_t(0); };
+    const auto plain = [&](uintptr_t f) { return type(f) == 0x3D || type(f) == 0x3E; };
+    const uintptr_t vt0 = n ? Read<uintptr_t>(args) : 1;  // arg 0's raw type; 1: no argument
+    const auto arg0 = [&] { return n ? ObjectForm(VarObject(args)) : 0; };  // a form lookup under the map's lock
+    const bool actor = type(self) == 0x3E, npc = actor && Read<uint32_t>(self + 0x14) != 0x14;
+    switch (t) {
+    case tQueueSelf: return plain(self) && queues();
+    case tSelf: return plain(self);
+    case tArg0: return plain(arg0());
+    case tArg0OrNone:  // None (type 0, or an object type with no object) means the player
+        return vt0 == 0 || (vt0 >= 16 && !(vt0 & 1) && (!Read<uintptr_t>(args + 8) || plain(arg0())));
+    case tNotPlayer: return npc;
+    case tCombat: return npc && Read<uintptr_t>(self + 0x160);  // StopCombat's own test (009EB256)
+    case t3D: return actor && reinterpret_cast<uintptr_t (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(self) + 0x380))(self);
+    case tTrue0: return vt0 == 5 && Read<uint64_t>(args + 8) != 0;
+    case tNpc0: return type(arg0()) == 0x2B;
+    case tFaction0: return type(arg0()) == 0x0B;
+    case tAvSet: {  // no cache flag (bits 18, 19) and no update callback 0319A460[av]
+        const int av = n == 2 ? AvArg(args, self) : -1;
+        return av >= 0 && !(AvFlags(av) >> 18 & 3) && !Read<uintptr_t>(g_exe + 0x319A460 + av * 8);
+    }
+    case tAlpha:  // no refraction extra (0015EBB0 on the list at +0x70), Invisibility 0x36's cache entry clean
+        return actor && !reinterpret_cast<uintptr_t (*)(uintptr_t)>(g_exe + 0x15EBB0)(self + 0x70) && AvClean(self, 0x36, tAvCur);
+    case tOutfit: return type(self) == 0x2B && Read<uint32_t>(self + 0x14) >> 24 != 0xFF;  // not a temporary form
+    case tShader: return type(self) == 0x55 && !Read<uintptr_t>(self + 0x160);  // no ambient sound (005CFB40)
+    case tSky: {  // the Sky exists and has a current weather (+0x48), so SetWeather does not force one (0040E0C0)
+        const uintptr_t sky = Read<uintptr_t>(g_exe + 0x31390E0);
+        return sky && Read<uintptr_t>(sky + 0x48);
+    }
+    case tAvCur:
+    case tAvMax:
+    case tAvPct: {  // one AV name argument; the actor's cache entry for it clean or absent
+        const int av = n == 1 ? AvArg(args, self) : -1;
+        return av >= 0 && AvClean(self, av, t);
+    }
+    case tDistance: return n == 1 && plain(self) && plain(arg0());
+    case tCellOwner: {  // loadedData +0x130 with its encounter zone +0x160 set (it only goes from null to set)
+        const uintptr_t ld = type(self) == 0x3C ? Read<uintptr_t>(self + 0x130) : 0;
+        return ld && Read<uintptr_t>(ld + 0x160);
+    }
+    }
+    return false;
 }
 
 // At the tasklet call's callable test 0144E990 (IFunction slot 0x98, CanBeCalledFromTasklets), for every native or
@@ -756,7 +982,8 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     // ScriptFunction::CanBeCalledFromTasklets 014796D0 (mov al,1): a script function, whose natives are checked
     // one by one.
     if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) == g_exe + 0x14796D0) return true;
-    const uint8_t kind = KindOf(fn);
+    const KindSlot slot = KindOf(fn);
+    const uint8_t kind = slot.kind;
     if (kind == kPureKind) return true;
     if (kind == kOther) return true;
     if (!g_inSection) return false;
@@ -767,7 +994,7 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     }
     if (kind == kNeutral) return true;
     if (Ledger(stack, 0)) return InterlockedIncrement64(&g_ordered), false;
-    if (kind >= kAvCur && !ArgsOk(kind, rbp)) return InterlockedIncrement64(&g_guarded), false;
+    if (slot.test && !TestOk(slot.test, rbp)) return InterlockedIncrement64(&g_refused[slot.test]), false;
     return true;
 }
 
@@ -787,31 +1014,6 @@ bool InstallCheck() {
     memcpy(pb + 1, &rb, 4);
     Store8(0x144E990, pb);
     Line("overlap check and order ledger installed (0144E990)");
-    return true;
-}
-
-// --- Keyword-data guard: one lock around 00294F80 for Location.SetKeywordData ---------------------------------------
-// The native's tail jump at 009FF8B1 (E9 rel32, only this native's path) goes to KeywordSet through a stub; the other
-// callers of 00294F80 are the console's SetKeywordDataFor* on the main thread outside the tasklet pass. The float
-// value arrives in xmm2 and KeywordSet's third parameter keeps it there.
-SRWLOCK g_kwLock = SRWLOCK_INIT;
-void KeywordSet(uintptr_t location, uintptr_t keyword, float value) {
-    AcquireSRWLockExclusive(&g_kwLock);
-    reinterpret_cast<void (*)(uintptr_t, uintptr_t, float)>(g_exe + 0x294F80)(location, keyword, value);
-    ReleaseSRWLockExclusive(&g_kwLock);
-}
-bool GuardKeywordData() {
-    uint8_t* f = reinterpret_cast<uint8_t*>(g_exe + 0x9FF8B0);  // C8 (end of mov rcx,r8), then E9 to 00294F80
-    int32_t rel;
-    memcpy(&rel, f + 2, 4);
-    uint8_t* stub;
-    if (f[1] != 0xE9 || f + 6 + rel != reinterpret_cast<uint8_t*>(g_exe + 0x294F80) || !(stub = Stub())) return false;
-    AbsJump(stub, reinterpret_cast<uintptr_t>(&KeywordSet));
-    uint8_t patch[8];
-    memcpy(patch, f, 8);
-    rel = static_cast<int32_t>(stub - (f + 6));
-    memcpy(patch + 2, &rel, 4);
-    Store8(0x9FF8B0, patch);
     return true;
 }
 
@@ -897,10 +1099,11 @@ void Install() {
                actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
                functors = fast && on("TaskletFunctors", 1), writers = fast && on("TaskletWriters", 1),
                cheapReads = fast && on("TaskletCheapReads", 1),
-               parity = actorReads && on("TaskletParity", 1), rollover = on("Rollover", 1);  // parity needs the guard
+               parity = actorReads && on("TaskletParity", 1), audited = fast && on("TaskletAudited", 1),
+               rollover = on("Rollover", 1);  // parity needs the guard
     Line("FastMode=%d TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d "
-         "TaskletFunctors=%d TaskletWriters=%d TaskletCheapReads=%d TaskletParity=%d Rollover=%d", fast, tasklets,
-         registrations, actorReads, latent, functors, writers, cheapReads, parity, rollover);
+         "TaskletFunctors=%d TaskletWriters=%d TaskletCheapReads=%d TaskletParity=%d TaskletAudited=%d Rollover=%d", fast,
+         tasklets, registrations, actorReads, latent, functors, writers, cheapReads, parity, audited, rollover);
     const bool noDumps = on("NoStackDumps", 1);
     if (noDumps) NoStackDumps();
     else Line("NoStackDumps=0: left");
@@ -912,31 +1115,43 @@ void Install() {
     const UINT ab = Ini("WritersAB", 0);
     // Two passes: the first records each row's function and kind with the row marked false (queued, the safe state;
     // kPure rows stay true), so the check knows every kind before the second pass marks a row callable.
-    const auto mark = [&](const auto& table, uint8_t kind, bool callable, size_t abFrom = SIZE_MAX) {  // abFrom: WritersAB
+    // abFrom: the rows WritersAB flips; guard: PIN's lock around the call (kPX, kPS)
+    const auto mark = [&](const auto& table, uint8_t kind, bool callable, size_t abFrom = SIZE_MAX, uint8_t guard = 0,
+                          uint8_t test = 0) {
         for (size_t i = 0; i < std::size(table); ++i) {
             g_setFn = 0;
             reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], callable || kind == kPureKind);
+            if (!callable && !g_setFn) Line("mark: %s.%s not found", table[i][0], table[i][1]);
             if (callable || !g_setFn || kind == kOther) continue;  // kOther: kSerial, unmarked for good
-            AddKind(g_setFn, kind);
+            AddKind(g_setFn, kind, guard, test);
             if (ab && i >= abFrom && g_abCount < static_cast<int>(std::size(g_abFns))) g_abFns[g_abCount++] = g_setFn;
         }
         if (callable) g_marks += static_cast<int>(std::size(table));
     };
-    const bool keyword = writers && GuardKeywordData();
-    if (writers && !keyword) Line("Location.SetKeywordData: left queued, 009FF8B1 is not the game's jump to 00294F80");
-    if (actorReads) mark(kSerial, kOther, false), g_unmarks += static_cast<int>(std::size(kSerial));
+    // kSerial also keeps SKSE's FormList.AddForms (callable from tasklets) off FormList.Find's tasklet (TaskletAudited).
+    if (actorReads || audited) mark(kSerial, kOther, false), g_unmarks += static_cast<int>(std::size(kSerial));
     const auto each = [&](bool callable) {
         if (fast) mark(kPure, kPureKind, callable);
-        if (actorReads) mark(kActorReads, kRead, callable), mark(kAvCurReads, kAvCur, callable),
-            mark(kAvPctReads, kAvPct, callable);
-        if (tasklets) mark(kTasklet, kRead, callable), mark(kDistanceRead, kDistance, callable);
+        if (actorReads) mark(kActorReads, kRead, callable), mark(kAvCurReads, kRead, callable, SIZE_MAX, 0, tAvCur),
+            mark(kAvPctReads, kRead, callable, SIZE_MAX, 0, tAvPct);
+        if (tasklets) mark(kTasklet, kRead, callable), mark(kDistanceRead, kRead, callable, SIZE_MAX, 0, tDistance);
         if (registrations) mark(kRegister, kNeutral, callable, kRegisterAB);
         if (latent) mark(kLatent, kNeutral, callable);
         if (functors) mark(kFunctors, kWrite, callable, 0);
         if (writers) mark(kWriters, kWrite, callable, 0);
-        if (keyword) mark(kGuarded, kWrite, callable, 0);
+        if (writers) mark(kGuarded, kWrite, callable, 0, kPX);
         if (cheapReads) mark(kCheapReads, kRead, callable);
-        if (parity) mark(kParity, kRead, callable), mark(kAvMaxReads, kAvMax, callable);
+        if (parity) mark(kParity, kRead, callable), mark(kAvMaxReads, kRead, callable, SIZE_MAX, 0, tAvMax);
+        if (audited)
+            mark(kAuditReads, kRead, callable), mark(kAuditWrites, kWrite, callable), mark(kAuditWrites1b, kWrite, callable),
+                mark(kLedgerReads, kRead, callable), mark(kLedgerWrites, kWrite, callable);
+        if (audited && actorReads)
+            mark(kLockWrites, kWrite, callable, SIZE_MAX, kPX), mark(kLockReads, kRead, callable, SIZE_MAX, kPS);
+        if (audited && actorReads)
+            for (const Row2d& r : k2d) {
+                const char* row[1][2] = {{r.script, r.name}};
+                mark(row, r.kind, callable, SIZE_MAX, r.guard, r.test);
+            }
     };
     each(false);
     g_ready = true;

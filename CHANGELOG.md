@@ -19,6 +19,16 @@
   game applied the change (a RemoveSpell, then HasMagicEffectWithKeyword still true; a DisableNoWait, then Is3DLoaded
   still true), an order the unmodded game never gives. With it off, the write-then-read test passes every case the
   unmodded game passes (job pvm-14c); with it on, two fail in every round (pvm-14b).
+- New TaskletAudited (on): 113 reads and 66 writes run at once, from a full audit of the game's native functions
+  (each checked against every thread that runs beside the script update, a loader-thread trace, and inline game
+  events). A missing function is logged as "mark: <Class>.<Name> not found".
+- TaskletAudited: 19 rows the audit rated movable with the order ledger as their guard, and with TaskletActorReads 62
+  under PIN's lock taken around every call of the native (writers exclusive, readers shared). Location's
+  keyword-data lock is now that lock, so the 00294F80 jump patch is gone. SKSE's UI.OpenCustomMenu and
+  CloseCustomMenu wait a slice: they post to the UI message queue the moved menu natives post to.
+- TaskletAudited with TaskletActorReads: 28 rows run at once only when their arguments pass a test (refusals logged
+  per test once a minute as "2d refused"), else they queue. HasMagicEffectWithKeyword moves here from TaskletParity
+  and queues while the actor's 3D is unloaded. SKSE's Form.SetPlayerKnows waits a slice.
 - The VM update job is always swapped; FastMode needs it.
 
 Defaults: FastMode on, every Tasklet* switch on (TaskletFunctors since pvm-08a and pvm-08b), Rollover on, NoStackDumps on, ErrorSkipFormat on, ErrorRepeatCap 10,
