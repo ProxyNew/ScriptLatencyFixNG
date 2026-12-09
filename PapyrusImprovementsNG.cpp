@@ -3,8 +3,7 @@
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
 // TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletWriters, TaskletCheapReads, TaskletParity, TaskletAudited,
-// Rollover,
-// NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
+// Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
 // WritersABOnFirst; FastMode gates every Tasklet* switch, and needs the overlap check, the native-call hook and the
 // VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
 // has no write pending (the order ledger). Log:
@@ -153,7 +152,7 @@ constexpr const char* kWriters[][2] = {
 // With TaskletWriters, under PIN's lock (kPX): Location.SetKeywordData (009FF8A0) tail-jumps to 00294F80, which
 // grows the array at Location+0xD0 with no lock. One form can carry two Location script objects (Bind 01449150 does
 // not check for one of the same type) and run locks are per object, so two tasklets could grow it at once. Its
-// reader GetKeywordData runs under the lock shared (TaskletAudited), conditions outside the tasklet pass, and the
+// reader GetKeywordData runs under the lock shared (TaskletAudited and TaskletActorReads), conditions outside the tasklet pass, and the
 // message slice never overlaps a tasklet (probe overlap=0, pvm-09). Not proven [l]: conditions on the loader threads
 // (00DFE5F0, 0018F810) reading +0xD0 beside it, a race the queued call already had.
 constexpr const char* kGuarded[][2] = {{"Location", "SetKeywordData"}};
@@ -261,8 +260,8 @@ constexpr const char* kAuditWrites1b[][2] = {
     {"ObjectReference", "Reset"}, {"ObjectReference", "SetAnimationVariableBool"}, {"ObjectReference", "SetScale"},
     {"ObjectReference", "TetherToHorse"}, {"Sound", "SetInstanceVolume"}, {"Sound", "StopInstance"},
     {"Utility", "SetINIBool"}, {"Utility", "SetINIInt"}};
-// Batch 2a (TaskletAudited with TaskletActorReads, whose kSerial keeps ReferenceAlias.ForceRefTo and Clear queued):
-// rows the audit rated MOVE+GUARD whose guard is the order ledger or PIN's lock. Ledger rows: the guard is "queue while
+// Batch 2a: rows the audit rated MOVE+GUARD whose guard is the order ledger (TaskletAudited) or PIN's lock (also
+// TaskletActorReads, whose kSerial keeps ReferenceAlias.ForceRefTo and Clear queued). Ledger rows: the guard is "queue while
 // a task this stack posted is pending" (RemoveSpell, DispelSpell, Delete, ForceActive's weather task), which the
 // ledger already gives each stack; another script's pending task is the order vanilla also gives two scripts.
 constexpr const char* kLedgerReads[][2] = {
@@ -1031,10 +1030,10 @@ void Install() {
         if (cheapReads) mark(kCheapReads, kRead, callable);
         if (parity) mark(kParity, kRead, callable), mark(kAvMaxReads, kAvMax, callable);
         if (audited)
-            mark(kAuditReads, kRead, callable), mark(kAuditWrites, kWrite, callable), mark(kAuditWrites1b, kWrite, callable);
+            mark(kAuditReads, kRead, callable), mark(kAuditWrites, kWrite, callable), mark(kAuditWrites1b, kWrite, callable),
+                mark(kLedgerReads, kRead, callable), mark(kLedgerWrites, kWrite, callable);
         if (audited && actorReads)
-            mark(kLedgerReads, kRead, callable), mark(kLedgerWrites, kWrite, callable),
-                mark(kLockWrites, kWrite, callable, SIZE_MAX, kPX), mark(kLockReads, kRead, callable, SIZE_MAX, kPS);
+            mark(kLockWrites, kWrite, callable, SIZE_MAX, kPX), mark(kLockReads, kRead, callable, SIZE_MAX, kPS);
     };
     each(false);
     g_ready = true;

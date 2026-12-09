@@ -44,9 +44,9 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
 - `TaskletAudited`: 114 reads and 66 writes (FastMode) a full audit of the game's native functions found safe to run
   at once: each reads or writes only data no other thread changes during the script update, or only hands its work
   to the game for later, and none sends a game event that other mods listen to.
-  With TaskletActorReads also on, 22 reads and 21 writes more run at once: the audit's guarded rows whose guard is
-  the order ledger (a script's read waits for its own earlier write, as before) or the plugin's own lock, which every
-  call of such a native takes, so two scripts never change the same flags at once.
+  It also runs 19 guarded rows whose guard is the order ledger (a script's read waits for its own earlier write, as
+  before), and with TaskletActorReads 24 more under the plugin's own lock, which every call of such a native takes, so
+  two scripts never change the same flags at once.
 - Every function above runs at once only during the engine's script update, never in the two later passes where the
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
   something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
