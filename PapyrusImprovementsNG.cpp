@@ -2,7 +2,8 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletWriters, TaskletCheapReads, TaskletParity, Rollover,
+// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletWriters, TaskletCheapReads, TaskletParity, TaskletAudited,
+// Rollover,
 // NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
 // WritersABOnFirst; FastMode gates every Tasklet* switch, and needs the overlap check, the native-call hook and the
 // VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
@@ -149,10 +150,10 @@ constexpr const char* kWriters[][2] = {
     {"Actor", "RemoveSpell"},
     // SKSE (papyrus_Form): an RTTI cast to TESWeightForm, one aligned float store at +0x08, no AddChange
     {"Form", "SetWeight"}};
-// With TaskletWriters and the guard below in place: Location.SetKeywordData (009FF8A0) tail-jumps to 00294F80, which
+// With TaskletWriters, under PIN's lock (kPX): Location.SetKeywordData (009FF8A0) tail-jumps to 00294F80, which
 // grows the array at Location+0xD0 with no lock. One form can carry two Location script objects (Bind 01449150 does
-// not check for one of the same type) and run locks are per object, so two tasklets could grow it at once; the guard
-// takes one lock around it. Its readers (GetKeywordData, conditions) run outside the tasklet pass or queued, and the
+// not check for one of the same type) and run locks are per object, so two tasklets could grow it at once. Its
+// reader GetKeywordData runs under the lock shared (TaskletAudited), conditions outside the tasklet pass, and the
 // message slice never overlaps a tasklet (probe overlap=0, pvm-09). Not proven [l]: conditions on the loader threads
 // (00DFE5F0, 0018F810) reading +0xD0 beside it, a race the queued call already had.
 constexpr const char* kGuarded[][2] = {{"Location", "SetKeywordData"}};
@@ -260,6 +261,31 @@ constexpr const char* kAuditWrites1b[][2] = {
     {"ObjectReference", "Reset"}, {"ObjectReference", "SetAnimationVariableBool"}, {"ObjectReference", "SetScale"},
     {"ObjectReference", "TetherToHorse"}, {"Sound", "SetInstanceVolume"}, {"Sound", "StopInstance"},
     {"Utility", "SetINIBool"}, {"Utility", "SetINIInt"}};
+// Batch 2a (TaskletAudited with TaskletActorReads, whose kSerial keeps ReferenceAlias.ForceRefTo and Clear queued):
+// rows the audit rated MOVE+GUARD whose guard is the order ledger or PIN's lock. Ledger rows: the guard is "queue while
+// a task this stack posted is pending" (RemoveSpell, DispelSpell, Delete, ForceActive's weather task), which the
+// ledger already gives each stack; another script's pending task is the order vanilla also gives two scripts.
+constexpr const char* kLedgerReads[][2] = {
+    {"Actor", "GetCombatState"}, {"Actor", "GetSitState"}, {"Actor", "HasMagicEffect"}, {"Actor", "IsBleedingOut"},
+    {"Actor", "IsEssential"}, {"Actor", "IsInKillMove"}, {"Actor", "IsUnconscious"}, {"Location", "GetRefTypeAliveCount"},
+    {"Location", "GetRefTypeDeadCount"}, {"ObjectReference", "HasEffectKeyword"}, {"ObjectReference", "IsDisabled"},
+    {"ObjectReference", "IsFurnitureMarkerInUse"}, {"Weather", "FindWeather"}, {"Weather", "GetCurrentWeatherTransition"},
+    {"Weather", "GetOutgoingWeather"}};
+constexpr const char* kLedgerWrites[][2] = {{"EffectShader", "Stop"}, {"Game", "CalculateFavorCost"},
+    {"ObjectReference", "SetMotionType"}, {"VisualEffect", "Stop"}};
+// Lock rows: every other accessor of their data is one of these natives (or runs outside the section), so PIN's lock
+// around each call (NativeCall, on every path) serialises them: writers exclusive (kPX), readers shared (kPS). The
+// deferred-kill pair and the +0x204 bribe/intimidate group, the actor base's +0x38 flags, the player-teammate,
+// ghost, expression, stealth-meter, attack-on-sight and bleedout-dialogue flags, the location's cleared flag and
+// keyword data, the debug toggles, and the actor-cause list.
+constexpr const char* kLockWrites[][2] = {
+    {"Actor", "AllowBleedoutDialogue"}, {"Actor", "EndDeferredKill"}, {"Actor", "SetAttackActorOnSight"},
+    {"Actor", "SetBribed"}, {"Actor", "SetExpressionOverride"}, {"Actor", "SetGhost"}, {"Actor", "SetIntimidated"},
+    {"Actor", "SetNotShowOnStealthMeter"}, {"Actor", "SetPlayerTeammate"}, {"Actor", "StartDeferredKill"},
+    {"ActorBase", "SetEssential"}, {"ActorBase", "SetInvulnerable"}, {"ActorBase", "SetProtected"},
+    {"Debug", "ToggleCollisions"}, {"Debug", "ToggleMenus"}, {"Location", "SetCleared"},
+    {"ObjectReference", "SetActorCause"}};
+constexpr const char* kLockReads[][2] = {{"Actor", "IsBribed"}, {"Actor", "IsIntimidated"}, {"Location", "GetKeywordData"}};
 // Natives the game itself marks callable that change no game state, so calling one leaves no write pending for the
 // order ledger (below). The game's other marks (AddItem, Enable, Disable, Spell.Cast, GlobalVariable.SetValue, alias
 // and registration writers) count as writes, as does every native not listed here or in PIN's read tables.
@@ -682,17 +708,18 @@ volatile bool g_ready = false;  // the kinds below are recorded
 // Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture), with its kind.
 // kNeutral: registrations and waits; kAvCur..kDistance: guarded reads (reads for the ledger, ArgsOk at the check)
 enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind, kAvCur, kAvMax, kAvPct, kDistance };
-struct KindSlot { uintptr_t fn; uint8_t kind; };
+enum Guard : uint8_t { kPX = 1, kPS = 2 };  // PIN's lock around the call: exclusive, shared
+struct KindSlot { uintptr_t fn; uint8_t kind, guard; };
 KindSlot g_kinds[512];  // open addressing; about 100 used, written only before g_ready
 size_t KindHash(uintptr_t fn) { return (fn >> 4) * 0x9E3779B97F4A7C15ull >> 55; }
-void AddKind(uintptr_t fn, uint8_t k) {
+void AddKind(uintptr_t fn, uint8_t k, uint8_t g) {
     for (size_t i = KindHash(fn);; i = (i + 1) & 511)
-        if (!g_kinds[i].fn || g_kinds[i].fn == fn) return void(g_kinds[i] = {fn, k});
+        if (!g_kinds[i].fn || g_kinds[i].fn == fn) return void(g_kinds[i] = {fn, k, g});
 }
-uint8_t KindOf(uintptr_t fn) {
+KindSlot KindOf(uintptr_t fn) {
     for (size_t i = KindHash(fn); g_kinds[i].fn; i = (i + 1) & 511)
-        if (g_kinds[i].fn == fn) return g_kinds[i].kind;
-    return kOther;
+        if (g_kinds[i].fn == fn) return g_kinds[i];
+    return {fn, kOther, 0};
 }
 // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices, which run only while the
 // VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1), the two tests IsCompletelyFrozen 01444A20 also
@@ -754,14 +781,27 @@ bool Ledger(uintptr_t stack, LONG until) {
 // AttemptFunctionCall's call of the function itself (0144EAF6, call [rax+0x78], IFunction::Call), on every path a
 // native runs: inline on a tasklet, the message slice, and a call the slice suspended and the resume share runs later
 // (0144F8A0). A native that may write marks its stack: inline in the section for this epoch (Job_Post_process applies
-// it before the next), anywhere else through the next epoch.
+// it before the next), anywhere else through the next epoch. A kPX or kPS native runs under PIN's lock, on every path;
+// the lock is outermost (taken before any engine lock the native takes) and a thread already holding it does not take
+// it again, so it cannot deadlock.
 using Call = int (*)(uintptr_t, uintptr_t*, void*, void*, uint8_t);
+SRWLOCK g_pinLock = SRWLOCK_INIT;
+thread_local bool t_pinLock = false;
 int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t tasklet) {
+    const Call call = reinterpret_cast<Call>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x78));
+    uint8_t guard = 0;
     if (g_ready && Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) != g_exe + 0x14796D0) {  // not a script function
-        const uint8_t kind = KindOf(fn);
-        if (kind == kOther || kind == kWrite) Ledger(*stack, g_epoch + !g_inSection);
+        const KindSlot k = KindOf(fn);
+        if (k.kind == kOther || k.kind == kWrite) Ledger(*stack, g_epoch + !g_inSection);
+        guard = t_pinLock ? 0 : k.guard;
     }
-    return reinterpret_cast<Call>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x78))(fn, stack, logger, vm, tasklet);
+    if (!guard) return call(fn, stack, logger, vm, tasklet);
+    t_pinLock = true;
+    guard & kPX ? AcquireSRWLockExclusive(&g_pinLock) : AcquireSRWLockShared(&g_pinLock);
+    const int r = call(fn, stack, logger, vm, tasklet);
+    guard & kPX ? ReleaseSRWLockExclusive(&g_pinLock) : ReleaseSRWLockShared(&g_pinLock);
+    t_pinLock = false;
+    return r;
 }
 // 0144EAF2 lea rdx,[rbp-0x80] (the stack's smart pointer) and 0144EAF6 call [rax+0x78] become a call to a stub that
 // repeats the lea and jumps to NativeCall (the fifth argument stays at [rsp+0x28]); two nops pad to 0144EAF9.
@@ -833,7 +873,7 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     // ScriptFunction::CanBeCalledFromTasklets 014796D0 (mov al,1): a script function, whose natives are checked
     // one by one.
     if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) == g_exe + 0x14796D0) return true;
-    const uint8_t kind = KindOf(fn);
+    const uint8_t kind = KindOf(fn).kind;
     if (kind == kPureKind) return true;
     if (kind == kOther) return true;
     if (!g_inSection) return false;
@@ -864,31 +904,6 @@ bool InstallCheck() {
     memcpy(pb + 1, &rb, 4);
     Store8(0x144E990, pb);
     Line("overlap check and order ledger installed (0144E990)");
-    return true;
-}
-
-// --- Keyword-data guard: one lock around 00294F80 for Location.SetKeywordData ---------------------------------------
-// The native's tail jump at 009FF8B1 (E9 rel32, only this native's path) goes to KeywordSet through a stub; the other
-// callers of 00294F80 are the console's SetKeywordDataFor* on the main thread outside the tasklet pass. The float
-// value arrives in xmm2 and KeywordSet's third parameter keeps it there.
-SRWLOCK g_kwLock = SRWLOCK_INIT;
-void KeywordSet(uintptr_t location, uintptr_t keyword, float value) {
-    AcquireSRWLockExclusive(&g_kwLock);
-    reinterpret_cast<void (*)(uintptr_t, uintptr_t, float)>(g_exe + 0x294F80)(location, keyword, value);
-    ReleaseSRWLockExclusive(&g_kwLock);
-}
-bool GuardKeywordData() {
-    uint8_t* f = reinterpret_cast<uint8_t*>(g_exe + 0x9FF8B0);  // C8 (end of mov rcx,r8), then E9 to 00294F80
-    int32_t rel;
-    memcpy(&rel, f + 2, 4);
-    uint8_t* stub;
-    if (f[1] != 0xE9 || f + 6 + rel != reinterpret_cast<uint8_t*>(g_exe + 0x294F80) || !(stub = Stub())) return false;
-    AbsJump(stub, reinterpret_cast<uintptr_t>(&KeywordSet));
-    uint8_t patch[8];
-    memcpy(patch, f, 8);
-    rel = static_cast<int32_t>(stub - (f + 6));
-    memcpy(patch + 2, &rel, 4);
-    Store8(0x9FF8B0, patch);
     return true;
 }
 
@@ -990,19 +1005,18 @@ void Install() {
     const UINT ab = Ini("WritersAB", 0);
     // Two passes: the first records each row's function and kind with the row marked false (queued, the safe state;
     // kPure rows stay true), so the check knows every kind before the second pass marks a row callable.
-    const auto mark = [&](const auto& table, uint8_t kind, bool callable, size_t abFrom = SIZE_MAX) {  // abFrom: WritersAB
+    // abFrom: the rows WritersAB flips; guard: PIN's lock around the call (kPX, kPS)
+    const auto mark = [&](const auto& table, uint8_t kind, bool callable, size_t abFrom = SIZE_MAX, uint8_t guard = 0) {
         for (size_t i = 0; i < std::size(table); ++i) {
             g_setFn = 0;
             reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], callable || kind == kPureKind);
             if (!callable && !g_setFn) Line("mark: %s.%s not found", table[i][0], table[i][1]);
             if (callable || !g_setFn || kind == kOther) continue;  // kOther: kSerial, unmarked for good
-            AddKind(g_setFn, kind);
+            AddKind(g_setFn, kind, guard);
             if (ab && i >= abFrom && g_abCount < static_cast<int>(std::size(g_abFns))) g_abFns[g_abCount++] = g_setFn;
         }
         if (callable) g_marks += static_cast<int>(std::size(table));
     };
-    const bool keyword = writers && GuardKeywordData();
-    if (writers && !keyword) Line("Location.SetKeywordData: left queued, 009FF8B1 is not the game's jump to 00294F80");
     if (actorReads) mark(kSerial, kOther, false), g_unmarks += static_cast<int>(std::size(kSerial));
     const auto each = [&](bool callable) {
         if (fast) mark(kPure, kPureKind, callable);
@@ -1013,11 +1027,14 @@ void Install() {
         if (latent) mark(kLatent, kNeutral, callable);
         if (functors) mark(kFunctors, kWrite, callable, 0);
         if (writers) mark(kWriters, kWrite, callable, 0);
-        if (keyword) mark(kGuarded, kWrite, callable, 0);
+        if (writers) mark(kGuarded, kWrite, callable, 0, kPX);
         if (cheapReads) mark(kCheapReads, kRead, callable);
         if (parity) mark(kParity, kRead, callable), mark(kAvMaxReads, kAvMax, callable);
         if (audited)
             mark(kAuditReads, kRead, callable), mark(kAuditWrites, kWrite, callable), mark(kAuditWrites1b, kWrite, callable);
+        if (audited && actorReads)
+            mark(kLedgerReads, kRead, callable), mark(kLedgerWrites, kWrite, callable),
+                mark(kLockWrites, kWrite, callable, SIZE_MAX, kPX), mark(kLockReads, kRead, callable, SIZE_MAX, kPS);
     };
     each(false);
     g_ready = true;

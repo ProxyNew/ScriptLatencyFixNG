@@ -31,7 +31,7 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   instead of waiting a slice; the game applies it at the same point as before (after the frame's render).
 - `TaskletWriters`: writers that change game data only under a lock, the game's queue or one aligned store
   (ObjectReference.BlockActivation, Utility.SetINIFloat, Actor.RemoveSpell, SKSE's Form.SetWeight, and
-  Location.SetKeywordData under the plugin's own lock) run at once instead of waiting a slice. RemoveSpell still only
+  Location.SetKeywordData under the plugin's own lock, now taken around the whole call) run at once instead of waiting a slice. RemoveSpell still only
   queues the removal, which the game applies where it did before.
 - `TaskletCheapReads`: ten reads that write nothing (Location.IsChild, Weather.GetClassification, SKSE's Form.GetWeight,
   Actor.IsCommandedActor, GetSleepState, ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation,
@@ -44,6 +44,9 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
 - `TaskletAudited`: 114 reads and 66 writes (FastMode) a full audit of the game's native functions found safe to run
   at once: each reads or writes only data no other thread changes during the script update, or only hands its work
   to the game for later, and none sends a game event that other mods listen to.
+  With TaskletActorReads also on, 22 reads and 21 writes more run at once: the audit's guarded rows whose guard is
+  the order ledger (a script's read waits for its own earlier write, as before) or the plugin's own lock, which every
+  call of such a native takes, so two scripts never change the same flags at once.
 - Every function above runs at once only during the engine's script update, never in the two later passes where the
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
   something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
