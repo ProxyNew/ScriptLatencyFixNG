@@ -22,7 +22,7 @@
 - New TaskletAudited (on): 113 reads and 66 writes run at once, from a full audit of the game's native functions
   (each checked against every thread that runs beside the script update, a loader-thread trace, and inline game
   events). A missing function is logged as "mark: <Class>.<Name> not found".
-- TaskletAudited: 19 rows the audit rated movable with the order ledger as their guard, and with TaskletActorReads 24
+- TaskletAudited: 19 rows the audit rated movable with the order ledger as their guard, and with TaskletActorReads 50
   under PIN's lock taken around every call of the native (writers exclusive, readers shared). Location's
   keyword-data lock is now that lock, so the 00294F80 jump patch is gone.
 - The VM update job is always swapped; FastMode needs it.

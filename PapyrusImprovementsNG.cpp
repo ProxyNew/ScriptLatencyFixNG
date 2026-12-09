@@ -277,15 +277,27 @@ constexpr const char* kLedgerWrites[][2] = {{"EffectShader", "Stop"}, {"Game", "
 // around each call (NativeCall, on every path) serialises them: writers exclusive (kPX), readers shared (kPS). The
 // deferred-kill pair and the +0x204 bribe/intimidate group, the actor base's +0x38 flags, the player-teammate,
 // ghost, expression, stealth-meter, attack-on-sight and bleedout-dialogue flags, the location's cleared flag and
-// keyword data, the debug toggles, and the actor-cause list.
+// keyword data, the debug toggles, and the actor-cause list. Batch 2b: the player's perk points and fast-travel bit, the
+// char-gen precache arrays, the image-space modifier list (TES+0x108), ingredients' known-effect bits, the scripted
+// music arrays, a quest's +0xDC flags and instance text, a spell's queued file, the sky's override release, actor
+// state +0xCC; readers: the crime gold map. Not FormList's and the leveled lists' writers: SKSE's FormList.ToArray
+// and leveled-list getters run on tasklets and walk the arrays those grow and free.
 constexpr const char* kLockWrites[][2] = {
     {"Actor", "AllowBleedoutDialogue"}, {"Actor", "EndDeferredKill"}, {"Actor", "SetAttackActorOnSight"},
     {"Actor", "SetBribed"}, {"Actor", "SetExpressionOverride"}, {"Actor", "SetGhost"}, {"Actor", "SetIntimidated"},
     {"Actor", "SetNotShowOnStealthMeter"}, {"Actor", "SetPlayerTeammate"}, {"Actor", "StartDeferredKill"},
     {"ActorBase", "SetEssential"}, {"ActorBase", "SetInvulnerable"}, {"ActorBase", "SetProtected"},
     {"Debug", "ToggleCollisions"}, {"Debug", "ToggleMenus"}, {"Location", "SetCleared"},
-    {"ObjectReference", "SetActorCause"}};
-constexpr const char* kLockReads[][2] = {{"Actor", "IsBribed"}, {"Actor", "IsIntimidated"}, {"Location", "GetKeywordData"}};
+    {"ObjectReference", "SetActorCause"}, {"Actor", "SetHeadTracking"}, {"Game", "AddPerkPoints"},
+    {"Game", "EnableFastTravel"}, {"Game", "PrecacheCharGen"}, {"Game", "PrecacheCharGenClear"},
+    {"ImageSpaceModifier", "Apply"}, {"ImageSpaceModifier", "ApplyCrossFade"}, {"ImageSpaceModifier", "PopTo"},
+    {"ImageSpaceModifier", "Remove"}, {"ImageSpaceModifier", "RemoveCrossFade"}, {"Ingredient", "LearnAllEffects"},
+    {"Ingredient", "LearnEffect"}, {"Ingredient", "LearnNextEffect"}, {"MusicType", "Add"}, {"MusicType", "Remove"},
+    {"Quest", "SetActive"}, {"Quest", "Stop"}, {"Quest", "UpdateCurrentInstanceGlobal"}, {"Spell", "Preload"},
+    {"Weather", "ReleaseOverride"}};
+constexpr const char* kLockReads[][2] = {{"Actor", "IsBribed"}, {"Actor", "IsIntimidated"}, {"Location", "GetKeywordData"},
+    {"Faction", "GetCrimeGold"}, {"Faction", "GetCrimeGoldNonViolent"}, {"Faction", "GetCrimeGoldViolent"},
+    {"Faction", "GetInfamy"}, {"Faction", "GetInfamyNonViolent"}, {"Faction", "GetInfamyViolent"}};
 // Natives the game itself marks callable that change no game state, so calling one leaves no write pending for the
 // order ledger (below). The game's other marks (AddItem, Enable, Disable, Spell.Cast, GlobalVariable.SetValue, alias
 // and registration writers) count as writes, as does every native not listed here or in PIN's read tables.

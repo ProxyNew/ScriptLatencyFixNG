@@ -45,7 +45,7 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   at once: each reads or writes only data no other thread changes during the script update, or only hands its work
   to the game for later, and none sends a game event that other mods listen to.
   It also runs 19 guarded rows whose guard is the order ledger (a script's read waits for its own earlier write, as
-  before), and with TaskletActorReads 24 more under the plugin's own lock, which every call of such a native takes, so
+  before), and with TaskletActorReads 50 more under the plugin's own lock, which every call of such a native takes, so
   two scripts never change the same flags at once.
 - Every function above runs at once only during the engine's script update, never in the two later passes where the
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
