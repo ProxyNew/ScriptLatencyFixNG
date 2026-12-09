@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Every switch is on by default except the measuring ones (SharedReadsAB, WritersAB and their OnFirst switches);
+Every switch is on by default except the measuring ones (WritersAB, WritersABOnFirst);
 ErrorRepeatCap defaults to 10, ExtraRounds to 1, DumpStackCap to 500, and one size (LogQueueKB).
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
@@ -64,10 +64,6 @@ ErrorRepeatCap defaults to 10, ExtraRounds to 1, DumpStackCap to 500, and one si
 - `DumpStackCap` (default 500, 1 to 5000): with `NoStackDumps=0`, a stack dump writes at most this many stacks, then logs
   `Papyrus Improvements NG: stack dump wrote <n> stacks, skipped <m> (DumpStackCap=<cap>) in <t> ms`.
 
-- **SharedReads** (on): a listed read (the Tasklet* read lists and GlobalVariable.GetValue) that a script
-  thread calls on an object another script is running in runs at once beside it instead of waiting a frame for the
-  main thread. Writers, waits, registrations and the object's own script code still wait. Off with FastMode=0,
-  so also beside Papyrus Tweaks' native speed-up. SharedReadsAB (seconds, 0 off) flips it on and off on that period and logs each flip, for A/B runs; it starts off, or on with SharedReadsABOnFirst=1.
 
 The game's code is patched with a single write, so no thread can run a half-written patch.
 
@@ -98,8 +94,6 @@ ErrorRepeatCap=10
 OffThreadLog=1
 LogQueueKB=2048
 DumpStackCap=500
-SharedReads=1
-SharedReadsAB=0
 TaskletWriters=1
 WritersAB=0
 ```
@@ -124,10 +118,12 @@ log (beside the DLL when that folder is missing): what was installed, then one c
 - A game function another plugin has already hooked is skipped, with a log line. No known mod hooks the ones used here.
 - ErrorRepeatCap: the suppressed count of a site's last second is logged only when that site errors again; more than
   256 sites at once share slots and evict each other (counts restart).
-- SharedReads: two listed reads may run at once on one object. If the game's main-thread script update is seen
-  running during such a read, the lever turns itself off for the session and logs it (overlap); while a save freezes
-  the scripts, a read waits as before (frozen). A main-thread native that starts after the check is not seen. A save
-  freeze that ends between the check's two reads looks like an overlap and turns the lever off for that session.
+- Overlap check (with FastMode): every native PIN marks rests on the game's script update never running beside a
+  script thread. If a PIN-marked call sees it running, every PIN mark turns off for the session and the log says so
+  (overlap); while a save freezes the scripts, that call waits as before (frozen). An update that starts after the
+  check is not seen. A save freeze asked and cancelled within one frame while a script thread runs could look like an
+  overlap and turn PIN's marks off for that session (no known instance). If another plugin changed the mark recorder's
+  or the check's code (01446483, 0144E988/0144E990), FastMode is off.
 - TaskletRegistrations and TaskletWriters: an update registration, an activation block, an ini value, a spell removal, a
   weight or a location's keyword data may take effect one frame earlier than before, so its order against another script's queued call may change.
 - OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
