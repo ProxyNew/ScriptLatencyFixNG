@@ -6,17 +6,13 @@ engine schedules its own work; it does not change what any script does, and it s
 ## What it does
 
 Every switch is on by default except the measuring ones (WritersAB, WritersABOnFirst);
-ErrorRepeatCap defaults to 10, ExtraRounds to 1, DumpStackCap to 500, and one size (LogQueueKB).
+ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
   17 ms. The patch is written only when the game's bytes are the expected ones, and the log says which.
 - `Rollover`: the engine's message slice (latent functions returning to their scripts) also gets the frame time the
   engine's other script work left unused.
-- `ExtraRounds` (0 to 3): when script calls still wait after the engine's script update and it finished within its
-  budget, the update runs up to this many more rounds in the same frame (the queued calls, the scripts they wake, and
-  their tasklets), each on the game's own thread and lock and skipped while a save or load freezes the VM. Each round
-  may spend up to one more script budget (fUpdateBudgetMS) in that frame.
 - `TaskletNatives`: a few read-only functions (Game.GetPlayer, Utility.GetCurrentRealTime, Weather.GetCurrentWeather,
   ObjectReference.Is3DLoaded, GetPositionX/Y/Z, Quest.IsStageDone, GetCurrentStageID, IsRunning,
   IsCompleted, Utility.RandomFloat, RandomInt, GetCurrentGameTime, Actor.IsDead, IsWeaponDrawn, GetCombatTarget,
@@ -49,7 +45,7 @@ ErrorRepeatCap defaults to 10, ExtraRounds to 1, DumpStackCap to 500, and one si
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
   something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
   the unmodded game, so a script always sees its own changes.
-- `FastMode`: Papyrus Improvements NG's own fast mode, the switch over every `Tasklet*` switch and ExtraRounds (each
+- `FastMode`: Papyrus Improvements NG's own fast mode, the switch over every `Tasklet*` switch (each
   keeps its own setting). FastMode=0 leaves every function on the game's route; Rollover, NoStackDumps and the error
   switches stay.
 - Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), FastMode is off and the log says so.
@@ -84,7 +80,6 @@ Copy `PapyrusImprovementsNG.dll` into `Data/SKSE/Plugins`. To turn a switch off,
 NoStackDumps=1
 Rollover=1
 FastMode=1
-ExtraRounds=1
 TaskletNatives=1
 TaskletRegistrations=1
 TaskletActorReads=1

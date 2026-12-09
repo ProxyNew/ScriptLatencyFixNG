@@ -3,10 +3,10 @@
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
 // TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletWriters, TaskletCheapReads, TaskletParity, Rollover,
-// ExtraRounds, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
-// WritersABOnFirst; FastMode gates every Tasklet* switch and ExtraRounds, and needs the overlap check and the VM
-// update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
-// has no write pending (the order ledger). With ExtraRounds the VM update job runs up to that many more rounds a frame while calls wait. Log:
+// NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
+// WritersABOnFirst; FastMode gates every Tasklet* switch, and needs the overlap check, the native-call hook and the
+// VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
+// has no write pending (the order ledger). Log:
 // PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at
 // 0144E98D) FastMode is off.
 #define NOMINMAX
@@ -29,8 +29,6 @@ bool g_dataLoaded = false, g_installed = false;
 char g_dir[MAX_PATH];                              // the DLL's folder, with the trailing backslash
 double g_msPerTick = 0;                            // QueryPerformanceCounter's
 volatile LONG64 g_rollCalls = 0, g_rollTicks = 0;  // the rollover's extra slices and their time
-volatile LONG64 g_extraRounds = 0, g_extraTicks = 0;  // ExtraRounds' rounds and their time
-volatile LONG g_rounds = 0;  // extra rounds a frame may run: ExtraRounds (0..3) once the job slot is swapped, under FastMode
 int g_marks = 0;                                   // the tasklet natives marked
 int g_unmarks = 0;                                 // the natives unmarked (TaskletActorReads' writers)
 volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unformatted (nothing reads them), dropped (cap)
@@ -70,10 +68,10 @@ UINT Ini(const char* k, int d) {
 DWORD WINAPI CountsLoop(void*) {
     for (;;) {
         Sleep(60000);
-        Line("slices rollover=%lld us=%.0f; rounds extra=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log "
+        Line("slices rollover=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log "
              "queued=%lld written=%lld dropped=%lld max_kb=%u; dumps=%lld stacks=%lld skipped=%lld dump_ms_max=%.1f; "
              "overlap=%lld frozen=%lld ordered=%lld",
-             g_rollCalls, g_rollTicks * g_msPerTick * 1000, g_extraRounds, g_extraTicks * g_msPerTick * 1000,
+             g_rollCalls, g_rollTicks * g_msPerTick * 1000,
              g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
              g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen, g_ordered);
     }
@@ -256,59 +254,14 @@ uint64_t RolloverUpdate(uintptr_t vm, float ms) {
     return r;
 }
 
-// --- extra rounds (ExtraRounds) ------------------------------------------------------------------------------------
+// --- the VM update job ----------------------------------------------------------------------------------------------
 // Job_VM_update 006D2CD0 runs once a frame from the job table slot 02011A90, which WinMain 0063E970 copies into its job
-// list (00640120 > 005FADD0 > 005FC5C0) after SKSE loads plugins: ProcessRegisteredUpdates 009BFB00 (VM::Update with no
-// SkyrimVM lock held), then the tasklet jobs of job list 0 (03177150, 005FBFD0): the VM's slot 18 (+0x90) queues them,
-// JobList Begin 00CF67F0, Finish 00CF6810 waits for them, CallClear 00CF68A0. When that round left at least the floor
-// (01AD282C) of the budget (fUpdateBudgetMS 02019480 x 017A7944, 009BFB00's own when the job passes 0) and calls wait
-// (vm+0x8278), up to ExtraRounds more rounds run on the job's own thread, each as VM::Update 01444210 runs its shares:
-// under the freeze lock vm+0x9384, only while the VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1), the
-// slice 0144F620 (budget x 0.45, 01AD2858) and the resume 0144F8A0 (x 0.40, 01847574); then the tasklet jobs as above.
-// A call a round's tasklets queue runs in the next round: the same frame instead of the next. Skipped: 006D2CD0's
-// no-op calls (00CF6A70/80) and its VM refcount, which the VM, alive for the whole run, does not need.
+// list (00640120 > 005FADD0 > 005FC5C0) after SKSE loads plugins: ProcessRegisteredUpdates 009BFB00 (VM::Update),
+// then the tasklet jobs of job list 0 (03177150): the VM's slot 18 (+0x90) queues them, JobList Finish 00CF6810 waits.
+// (ExtraRounds, more rounds of the slice and tasklets after that, is gone: its slice ran a call queued after a write in
+// the write's own frame, before Job_Post_process applied the write, a script-visible order vanilla never gives.)
 using Job = void (*)(void*, void*, void*, void*);
 Job g_job = nullptr;
-
-bool Round(uintptr_t vm, float ms) {
-    bool ran = false;
-    Lock(vm + 0x9384);
-    const uintptr_t freeze = Read<uintptr_t>(vm + 0xA0);
-    if (Read<int32_t>(vm + 0x939C) == 0 &&
-        !reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(freeze) + 8))(freeze)) {
-        uint32_t waiting = 0, queued = 0, resumed = 0;  // the shares' stats out-params, unused
-        reinterpret_cast<Slice>(g_exe + 0x144F620)(vm, ms * Read<float>(g_exe + 0x1AD2858), &waiting, &queued);
-        reinterpret_cast<void (*)(uintptr_t, float, uint32_t*)>(g_exe + 0x144F8A0)(
-            vm, ms * Read<float>(g_exe + 0x1847574), &resumed);
-        ran = true;
-    }
-    Unlock(vm + 0x9384);
-    if (!ran) return false;
-    const uintptr_t list = Read<uintptr_t>(g_exe + 0x3177150);
-    reinterpret_cast<void (*)(uintptr_t, uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(vm) + 0x90))(vm, list);
-    reinterpret_cast<void (*)(uintptr_t, void*, bool)>(g_exe + 0xCF67F0)(list, nullptr, false);  // as 006D2D4C: r8d 0
-    reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCF6810)(list);
-    reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCF68A0)(list);
-    return true;
-}
-
-void Rounds(void* a, void* b, void* c, void* d) {
-    LARGE_INTEGER t0, t1;
-    QueryPerformanceCounter(&t0);
-    g_job(a, b, c, d);
-    QueryPerformanceCounter(&t1);
-    for (LONG i = g_rounds; i > 0; --i) {
-        const float budget = Read<float>(g_exe + 0x2019480) * Read<float>(g_exe + 0x17A7944);
-        if (budget - static_cast<float>((t1.QuadPart - t0.QuadPart) * g_msPerTick) < Read<float>(g_exe + 0x1AD282C) ||
-            Read<int32_t>(g_vm + 0x8278) <= 0)
-            return;
-        t0 = t1;
-        if (!Round(g_vm, budget)) return;
-        QueryPerformanceCounter(&t1);
-        InterlockedIncrement64(&g_extraRounds);
-        InterlockedAdd64(&g_extraTicks, t1.QuadPart - t0.QuadPart);
-    }
-}
 
 // The section: list 3's VM update job, the only tasklet pass in which PIN honours its marks. Vanilla also resumes
 // stacks as tasklets in list 4 (VM render-safe 006D2DA0, beside IO finish and the render) and list 6 (Job_Post_process
@@ -320,7 +273,7 @@ volatile bool g_inSection = false;
 void RoundsJob(void* a, void* b, void* c, void* d) {
     InterlockedIncrement(&g_epoch);
     g_inSection = true;
-    Rounds(a, b, c, d);
+    g_job(a, b, c, d);
     g_inSection = false;
 }
 
@@ -956,10 +909,6 @@ void Install() {
     else if (vt[4] != g_exe + 0x1444210) Line("rollover off: slot 4 is not the game's VM::Update (an earlier swap)");
     else Line("rollover: slot 4 %s", Swap(vt, 4, reinterpret_cast<void*>(&RolloverUpdate), prev)
                                          ? "swapped" : "changed while swapping, not swapped");
-    const UINT rounds = Ini("ExtraRounds", 1);  // set after g_msPerTick, which RoundsJob reads
-    const bool swapped = Read<uintptr_t>(g_exe + 0x2011A90) == reinterpret_cast<uintptr_t>(&RoundsJob);
-    InterlockedExchange(&g_rounds, fast && swapped ? (rounds > 3 ? 3 : static_cast<LONG>(rounds)) : 0);
-    Line("ExtraRounds=%ld", g_rounds);
     if (const HANDLE t = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr)) CloseHandle(t);
 }
 
@@ -1028,7 +977,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     }
     Line("Papyrus Improvements NG 0.7.0 for Skyrim SE 1.6.1170");
     // The VM update job: swapped here, before WinMain copies the job table slot into its job list, for the section
-    // flag and ExtraRounds; Install arms both.
+    // flag.
     auto* slot = reinterpret_cast<uintptr_t*>(g_exe + 0x2011A90);
     uintptr_t prev = 0;
     g_job = reinterpret_cast<Job>(g_exe + 0x6D2CD0);
