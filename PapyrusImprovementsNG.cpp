@@ -189,8 +189,8 @@ constexpr const char* kParity[][2] = {{"Cell", "IsAttached"}, {"ObjectReference"
 // Guarded reads (ArgsOk): inline only when the call's arguments show none of the exposure below; else queued.
 // Actor values: a cached value's getter refreshes a stale cache entry (float, then a dirty byte cleared) unlocked
 // (006B2230 > 007261D0 for AVs with info flag bit 18; 006B23A0 > 00726260, bit 19), and 007261A0 reads the float
-// before the byte, so a reader beside a refresh can take the stale float as current. Their invalidator 007260E0 runs
-// with the modifier writers (006B37D0), which are frame-ordered; so an entry clean at the check stays clean through the
+// before the byte, so a reader beside a refresh can take the stale float as current. Their invalidators 007260E0 and
+// 00726140 run only with the modifier writers (006B37D0, 006B2DE0, 006B31C0), which are frame-ordered; so an entry clean at the check stays clean through the
 // call, and a stale one queues. DamageResist (0x27, CalcArmorRating 00726940 stores 0 before the sum) and
 // InventoryWeight (0x1F, an unlocked inventory walk storing a float) always queue, as does an unknown name.
 constexpr const char* kAvCurReads[][2] = {{"Actor", "GetActorValue"}};
