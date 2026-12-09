@@ -247,7 +247,7 @@ constexpr const char* kAuditWrites1b[][2] = {
     {"ActiveMagicEffect", "RegisterForTrackedStatsEvent"}, {"ActiveMagicEffect", "UnregisterForLOS"},
     {"ActiveMagicEffect", "UnregisterForSleep"}, {"ActiveMagicEffect", "UnregisterForTrackedStatsEvent"},
     {"Actor", "AttachAshPile"}, {"Actor", "MoveToPackageLocation"}, {"Actor", "RemovePerk"}, {"Actor", "Resurrect"},
-    {"Actor", "SetForcedLandingMarker"}, {"Actor", "SetSubGraphFloatVariable"}, {"Actor", "StartCombat"},
+    {"Actor", "SetForcedLandingMarker"}, {"Actor", "StartCombat"},
     {"Cell", "Reset"}, {"Debug", "DebugChannelNotify"}, {"Faction", "SendPlayerToJail"}, {"Form", "PlayerKnows"},
     {"Form", "RegisterForLOS"}, {"Form", "RegisterForSingleLOSGain"}, {"Form", "RegisterForSingleLOSLost"},
     {"Form", "RegisterForSleep"}, {"Form", "RegisterForTrackedStatsEvent"}, {"Form", "UnregisterForLOS"},
