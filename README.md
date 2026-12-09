@@ -41,6 +41,9 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   ObjectReference.GetBaseObject, FormList.GetSize, HasForm, Actor.IsEquipped, GetEquippedWeapon,
   HasMagicEffectWithKeyword, Game.FindClosestActor, FindClosestReferenceOfAnyTypeInList,
   FindRandomReferenceOfAnyTypeInList) run at once. It needs TaskletActorReads, whose guard keeps their writers waiting.
+- `TaskletAudited`: 114 reads and 20 writes (FastMode) a full audit of the game's native functions found safe to run
+  at once: each reads or writes only data no other thread changes during the script update, or only hands its work
+  to the game for later, and none sends a game event that other mods listen to.
 - Every function above runs at once only during the engine's script update, never in the two later passes where the
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
   something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
@@ -87,6 +90,7 @@ TaskletLatent=1
 TaskletFunctors=1
 TaskletCheapReads=1
 TaskletParity=1
+TaskletAudited=1
 ErrorSkipFormat=1
 ErrorRepeatCap=10
 OffThreadLog=1

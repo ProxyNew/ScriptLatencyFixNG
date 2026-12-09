@@ -183,6 +183,59 @@ constexpr const char* kParity[][2] = {{"Cell", "IsAttached"}, {"ObjectReference"
                                       {"Actor", "HasMagicEffectWithKeyword"}, {"Game", "FindClosestActor"},
                                       {"Game", "FindClosestReferenceOfAnyTypeInList"},
                                       {"Game", "FindRandomReferenceOfAnyTypeInList"}};
+// TaskletAudited: natives the precise native audit (9 Dec) rated MOVE with no guard and found to dispatch no engine
+// event inline (static reach of direct calls; for the writes the finding is rated certain): each reads or writes
+// only data no thread beside the section changes unordered, by the single-word rule or under the lock its writers
+// take, or only posts its work (task queue, functor, save request). Reads first; writes are kWrite for the order ledger.
+// Not here: rows with a guard, writes whose no-dispatch finding is only likely (a vtable call not followed), and
+// Actor.SetSubGraphFloatVariable (the graph's variable set is created on loader threads, published before filled).
+constexpr const char* kAuditReads[][2] = {
+    {"ActiveMagicEffect", "GetBaseObject"}, {"ActiveMagicEffect", "GetCasterActor"},
+    {"ActiveMagicEffect", "GetTargetActor"}, {"Actor", "CanFlyHere"}, {"Actor", "GetCrimeFaction"},
+    {"Actor", "GetCurrentPackage"}, {"Actor", "GetDialogueTarget"}, {"Actor", "GetEquippedItemType"},
+    {"Actor", "GetEquippedShout"}, {"Actor", "GetEquippedSpell"}, {"Actor", "GetFlyingState"},
+    {"Actor", "GetForcedLandingMarker"}, {"Actor", "GetHighestRelationshipRank"}, {"Actor", "GetKiller"},
+    {"Actor", "GetLevel"}, {"Actor", "GetLeveledActorBase"}, {"Actor", "GetLightLevel"},
+    {"Actor", "GetLowestRelationshipRank"}, {"Actor", "GetNoBleedoutRecovery"}, {"Actor", "GetPlayerControls"},
+    {"Actor", "GetRace"}, {"Actor", "GetRelationshipRank"}, {"Actor", "GetVoiceRecoveryTime"},
+    {"Actor", "HasAssociation"}, {"Actor", "HasFamilyRelationship"}, {"Actor", "HasParentRelationship"},
+    {"Actor", "HasPerk"}, {"Actor", "IsAlarmed"}, {"Actor", "IsAlerted"}, {"Actor", "IsArrested"},
+    {"Actor", "IsArrestingTarget"}, {"Actor", "IsBeingRidden"}, {"Actor", "IsChild"}, {"Actor", "IsDetectedBy"},
+    {"Actor", "IsDoingFavor"}, {"Actor", "IsFlying"}, {"Actor", "IsGhost"}, {"Actor", "IsGuard"},
+    {"Actor", "IsOnMount"}, {"Actor", "IsPlayerTeammate"}, {"Actor", "IsPlayersLastRiddenHorse"},
+    {"Actor", "IsSprinting"}, {"Actor", "IsTrespassing"}, {"ActorBase", "GetClass"}, {"ActorBase", "GetDeadCount"},
+    {"ActorBase", "GetGiftFilter"}, {"ActorBase", "GetRace"}, {"ActorBase", "GetSex"}, {"ActorBase", "IsEssential"},
+    {"ActorBase", "IsInvulnerable"}, {"ActorBase", "IsProtected"}, {"ActorBase", "IsUnique"},
+    {"Armor", "GetWarmthRating"}, {"Debug", "GetConfigName"}, {"Debug", "GetPlatformName"},
+    {"Debug", "GetVersionNumber"}, {"Enchantment", "IsHostile"}, {"Faction", "GetReaction"},
+    {"Faction", "GetStolenItemValueCrime"}, {"Faction", "GetStolenItemValueNoCrime"},
+    {"Faction", "IsFactionInCrimeGroup"}, {"Faction", "IsPlayerExpelled"}, {"Form", "GetFormID"},
+    {"Form", "GetGoldValue"}, {"FormList", "Find"}, {"Game", "GetGameSettingFloat"}, {"Game", "GetGameSettingInt"},
+    {"Game", "GetGameSettingString"}, {"Game", "GetPlayerGrabbedRef"}, {"Game", "GetPlayersLastRiddenHorse"},
+    {"Game", "GetSunPositionY"}, {"Game", "GetSunPositionZ"}, {"Game", "IsActivateControlsEnabled"},
+    {"Game", "IsCamSwitchControlsEnabled"}, {"Game", "IsFastTravelControlsEnabled"},
+    {"Game", "IsFightingControlsEnabled"}, {"Game", "IsJournalControlsEnabled"},
+    {"Game", "IsLookingControlsEnabled"}, {"Game", "IsMenuControlsEnabled"}, {"Game", "IsMovementControlsEnabled"},
+    {"Game", "IsPlayerSungazing"}, {"Game", "IsSneakingControlsEnabled"}, {"Game", "IsWordUnlocked"},
+    {"Ingredient", "IsHostile"}, {"Light", "GetWarmthRating"}, {"Location", "HasCommonParent"},
+    {"Location", "IsCleared"}, {"Location", "IsLoaded"}, {"MagicEffect", "GetAssociatedSkill"},
+    {"ObjectReference", "CanFastTravelToMarker"}, {"ObjectReference", "GetActorOwner"},
+    {"ObjectReference", "GetCurrentDestructionStage"}, {"ObjectReference", "GetFactionOwner"},
+    {"ObjectReference", "GetKey"}, {"ObjectReference", "GetNthLinkedRef"}, {"ObjectReference", "GetScale"},
+    {"ObjectReference", "GetVoiceType"}, {"ObjectReference", "HasRefType"},
+    {"ObjectReference", "IsActivationBlocked"}, {"ObjectReference", "IsDeleted"},
+    {"ObjectReference", "IsFurnitureInUse"}, {"ObjectReference", "IsIgnoringFriendlyHits"},
+    {"ObjectReference", "IsInDialogueWithPlayer"}, {"ObjectReference", "IsMapMarkerVisible"},
+    {"Package", "GetOwningQuest"}, {"Potion", "IsHostile"}, {"Scene", "GetOwningQuest"},
+    {"Scene", "IsActionComplete"}, {"Scene", "IsPlaying"}, {"Spell", "IsHostile"}, {"TopicInfo", "GetOwningQuest"},
+    {"Utility", "GameTimeToString"}, {"Utility", "IsInMenuMode"}, {"Weather", "GetSkyMode"}};
+constexpr const char* kAuditWrites[][2] = {
+    {"Actor", "AllowPCDialogue"}, {"Actor", "DispelSpell"}, {"Actor", "SetAlert"}, {"Actor", "SetVoiceRecoveryTime"},
+    {"Cell", "SetFogColor"}, {"Cell", "SetFogPlanes"}, {"Cell", "SetFogPower"}, {"Debug", "QuitGame"},
+    {"Debug", "SetFootIK"}, {"Debug", "SetGodMode"}, {"Game", "RequestAutosave"}, {"Game", "RequestSave"},
+    {"Game", "SetAllowFlyingMountLandingRequests"}, {"Game", "SetCameraTarget"}, {"Game", "SetInChargen"},
+    {"Game", "SetSittingRotation"}, {"Game", "SetSunGazeImageSpaceModifier"}, {"Game", "ShakeController"},
+    {"Topic", "Add"}, {"Weather", "ForceActive"}};
 // Natives the game itself marks callable that change no game state, so calling one leaves no write pending for the
 // order ledger (below). The game's other marks (AddItem, Enable, Disable, Spell.Cast, GlobalVariable.SetValue, alias
 // and registration writers) count as writes, as does every native not listed here or in PIN's read tables.
@@ -897,10 +950,11 @@ void Install() {
                actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
                functors = fast && on("TaskletFunctors", 1), writers = fast && on("TaskletWriters", 1),
                cheapReads = fast && on("TaskletCheapReads", 1),
-               parity = actorReads && on("TaskletParity", 1), rollover = on("Rollover", 1);  // parity needs the guard
+               parity = actorReads && on("TaskletParity", 1), audited = fast && on("TaskletAudited", 1),
+               rollover = on("Rollover", 1);  // parity needs the guard
     Line("FastMode=%d TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d "
-         "TaskletFunctors=%d TaskletWriters=%d TaskletCheapReads=%d TaskletParity=%d Rollover=%d", fast, tasklets,
-         registrations, actorReads, latent, functors, writers, cheapReads, parity, rollover);
+         "TaskletFunctors=%d TaskletWriters=%d TaskletCheapReads=%d TaskletParity=%d TaskletAudited=%d Rollover=%d", fast,
+         tasklets, registrations, actorReads, latent, functors, writers, cheapReads, parity, audited, rollover);
     const bool noDumps = on("NoStackDumps", 1);
     if (noDumps) NoStackDumps();
     else Line("NoStackDumps=0: left");
@@ -916,6 +970,7 @@ void Install() {
         for (size_t i = 0; i < std::size(table); ++i) {
             g_setFn = 0;
             reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], callable || kind == kPureKind);
+            if (!callable && !g_setFn) Line("mark: %s.%s not found", table[i][0], table[i][1]);
             if (callable || !g_setFn || kind == kOther) continue;  // kOther: kSerial, unmarked for good
             AddKind(g_setFn, kind);
             if (ab && i >= abFrom && g_abCount < static_cast<int>(std::size(g_abFns))) g_abFns[g_abCount++] = g_setFn;
@@ -937,6 +992,7 @@ void Install() {
         if (keyword) mark(kGuarded, kWrite, callable, 0);
         if (cheapReads) mark(kCheapReads, kRead, callable);
         if (parity) mark(kParity, kRead, callable), mark(kAvMaxReads, kAvMax, callable);
+        if (audited) mark(kAuditReads, kRead, callable), mark(kAuditWrites, kWrite, callable);
     };
     each(false);
     g_ready = true;
