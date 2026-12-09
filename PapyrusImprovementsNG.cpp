@@ -120,8 +120,11 @@ constexpr size_t kRegisterAB = 2;
 constexpr const char* kLatent[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenuMode"}, {"Utility", "WaitGameTime"},
                                       {"Form", "RegisterForSingleUpdateGameTime"},
                                       {"ActiveMagicEffect", "RegisterForSingleUpdateGameTime"}};
-// The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data.
-constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"}};
+// The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data. SKSE's UI.OpenCustomMenu
+// and CloseCustomMenu post to the UI message queue's unlocked pool (UIMessageQueue::AddMessage 001AF260, count +0x378)
+// from tasklets, as the UI rows under PIN's lock (kLockWrites) now do: queued, they post only in the message slice.
+constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"},
+                                      {"UI", "OpenCustomMenu"}, {"UI", "CloseCustomMenu"}};
 // GetActorValue, GetActorValuePercentage and GetActorValueMax are guarded reads (kAvReads).
 constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"},
                                           {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
@@ -281,7 +284,9 @@ constexpr const char* kLedgerWrites[][2] = {{"EffectShader", "Stop"}, {"Game", "
 // char-gen precache arrays, the image-space modifier list (TES+0x108), ingredients' known-effect bits, the scripted
 // music arrays, a quest's +0xDC flags and instance text, a spell's queued file, the sky's override release, actor
 // state +0xCC; readers: the crime gold map. Not FormList's and the leveled lists' writers: SKSE's FormList.ToArray
-// and leveled-list getters run on tasklets and walk the arrays those grow and free.
+// and leveled-list getters run on tasklets and walk the arrays those grow and free. Batch 2c: the natives that post to
+// the UI message queue, whose slot pool AddMessage (001AF260) fills without a lock; the main thread posts none during
+// the section, and the other game posters stay queued (Debug.Notification, AdvanceSkill, ServeTime, the S rows).
 constexpr const char* kLockWrites[][2] = {
     {"Actor", "AllowBleedoutDialogue"}, {"Actor", "EndDeferredKill"}, {"Actor", "SetAttackActorOnSight"},
     {"Actor", "SetBribed"}, {"Actor", "SetExpressionOverride"}, {"Actor", "SetGhost"}, {"Actor", "SetIntimidated"},
@@ -294,7 +299,11 @@ constexpr const char* kLockWrites[][2] = {
     {"ImageSpaceModifier", "Remove"}, {"ImageSpaceModifier", "RemoveCrossFade"}, {"Ingredient", "LearnAllEffects"},
     {"Ingredient", "LearnEffect"}, {"Ingredient", "LearnNextEffect"}, {"MusicType", "Add"}, {"MusicType", "Remove"},
     {"Quest", "SetActive"}, {"Quest", "Stop"}, {"Quest", "UpdateCurrentInstanceGlobal"}, {"Spell", "Preload"},
-    {"Weather", "ReleaseOverride"}};
+    {"Weather", "ReleaseOverride"}, {"Actor", "OpenInventory"}, {"Actor", "ShowBarterMenu"}, {"Actor", "ShowGiftMenu"},
+    {"Debug", "MessageBox"}, {"Game", "FadeOutGame"}, {"Game", "HideTitleSequenceMenu"}, {"Game", "QuitToMainMenu"},
+    {"Game", "SetHudCartMode"}, {"Game", "ShowLimitedRaceMenu"}, {"Game", "ShowRaceMenu"}, {"Game", "ShowTrainingMenu"},
+    {"Game", "StartTitleSequence"}, {"Message", "ResetHelpMessage"}, {"Message", "ShowAsHelpMessage"},
+    {"ObjectReference", "AddToMap"}, {"ObjectReference", "EnableFastTravel"}};
 constexpr const char* kLockReads[][2] = {{"Actor", "IsBribed"}, {"Actor", "IsIntimidated"}, {"Location", "GetKeywordData"},
     {"Faction", "GetCrimeGold"}, {"Faction", "GetCrimeGoldNonViolent"}, {"Faction", "GetCrimeGoldViolent"},
     {"Faction", "GetInfamy"}, {"Faction", "GetInfamyNonViolent"}, {"Faction", "GetInfamyViolent"}};
