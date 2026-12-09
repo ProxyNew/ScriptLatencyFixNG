@@ -10,9 +10,11 @@
   loaded save queued) counts from the frame it runs in. The log line `ordered=` counts the calls this sent to the slice.
 - The moved functions run at once only in the engine's script update. The engine also resumes scripts in two later
   passes (beside the render, and after it), where they now wait as in the unmodded game.
-- GetActorValue, GetActorValuePercentage and GetActorValueMax wait again: reading a cached actor value refreshes the
-  cache without a lock, and the armor rating reads 0 while it is rebuilt. GetDistance waits again: the game moves
-  projectiles during the script update.
+- GetActorValue, GetActorValuePercentage and GetActorValueMax run at once only when the actor value's cached copy is
+  current: refreshing a stale copy has no lock, so a stale one waits for the slice. DamageResist (the armor rating
+  reads 0 while it is rebuilt) and InventoryWeight always wait. GetDistance runs at once only between ordinary
+  references and actors: the game moves projectiles during the script update. The log line `guarded=` counts the
+  calls these checks sent to the slice.
 - ExtraRounds removed: its extra rounds ran calls queued after a script's own change in the same frame, before the
   game applied the change (a RemoveSpell, then HasMagicEffectWithKeyword still true; a DisableNoWait, then Is3DLoaded
   still true), an order the unmodded game never gives. With it off, the write-then-read test passes every case the

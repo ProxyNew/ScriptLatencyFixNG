@@ -37,6 +37,7 @@ volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              /
 volatile double g_dumpMsMax = 0;                                                 // written by the dumping thread only
 volatile LONG64 g_overlap = 0, g_frozen = 0;  // the overlap check: overlaps seen (the first stops PIN's marks), and
 // PIN-marked calls queued while a save froze the VM
+volatile LONG64 g_guarded = 0;  // guarded reads queued for their arguments (ArgsOk)
 volatile LONG64 g_ordered = 0;  // PIN-marked calls the order ledger queued (their stack had a write pending)
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
@@ -70,10 +71,10 @@ DWORD WINAPI CountsLoop(void*) {
         Sleep(60000);
         Line("slices rollover=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log "
              "queued=%lld written=%lld dropped=%lld max_kb=%u; dumps=%lld stacks=%lld skipped=%lld dump_ms_max=%.1f; "
-             "overlap=%lld frozen=%lld ordered=%lld",
+             "overlap=%lld frozen=%lld ordered=%lld guarded=%lld",
              g_rollCalls, g_rollTicks * g_msPerTick * 1000,
              g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
-             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen, g_ordered);
+             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen, g_ordered, g_guarded);
     }
 }
 
@@ -82,8 +83,7 @@ DWORD WINAPI CountsLoop(void*) {
 // writes nothing shared and reads state no tasklet writes; a value read one or more
 // frames sooner counts as exact. A member native on an object whose lock another stack holds
 // is still queued to the message slice (AttemptCall 0144E370), mark or not. GetPositionX/Y/Z read one aligned float
-// each. Not GetDistance: during the section the main thread moves pending projectiles (007EE3E0 > SetPosition 002EA960),
-// so a distance could mix two of a projectile's positions. Actor reads: kActorReads, behind
+// each. GetDistance is a guarded read (kDistanceRead). Actor reads: kActorReads, behind
 // TaskletActorReads, which first unmarks their only inline writers (kSerial).
 // Quest stage/flag reads and game time see another stack's queued write one frame later; RandomFloat/RandomInt share
 // the engine's unlocked generator (a race repeats a number, never crashes).
@@ -122,9 +122,7 @@ constexpr const char* kLatent[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenu
                                       {"ActiveMagicEffect", "RegisterForSingleUpdateGameTime"}};
 // The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data.
 constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"}};
-// Not GetActorValue, GetActorValuePercentage or GetActorValueMax: reading a cached actor value refreshes its cache
-// unlocked (006B2230 > 007261D0, 006B23A0 > 00726230/00726260; the armor rating 00726940 stores 0 before the sum), so
-// a reader beside the refresh, on a tasklet or the main thread, can get 0.
+// GetActorValue, GetActorValuePercentage and GetActorValueMax are guarded reads (kAvReads).
 constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"},
                                           {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
                                           {"Actor", "IsSneaking"},
@@ -188,6 +186,21 @@ constexpr const char* kParity[][2] = {{"Cell", "IsAttached"}, {"ObjectReference"
 // Natives the game itself marks callable that change no game state, so calling one leaves no write pending for the
 // order ledger (below). The game's other marks (AddItem, Enable, Disable, Spell.Cast, GlobalVariable.SetValue, alias
 // and registration writers) count as writes, as does every native not listed here or in PIN's read tables.
+// Guarded reads (ArgsOk): inline only when the call's arguments show none of the exposure below; else queued.
+// Actor values: a cached value's getter refreshes a stale cache entry (float, then a dirty byte cleared) unlocked
+// (006B2230 > 007261D0 for AVs with info flag bit 18; 006B23A0 > 00726260, bit 19), and 007261A0 reads the float
+// before the byte, so a reader beside a refresh can take the stale float as current. Their invalidators 007260E0 and
+// 00726140 run only with the modifier writers (006B37D0, 006B2DE0, 006B31C0), which are frame-ordered; so an entry clean at the check stays clean through the
+// call, and a stale one queues. DamageResist (0x27, CalcArmorRating 00726940 stores 0 before the sum) and
+// InventoryWeight (0x1F, an unlocked inventory walk storing a float) always queue, as does an unknown name.
+constexpr const char* kAvCurReads[][2] = {{"Actor", "GetActorValue"}};
+constexpr const char* kAvMaxReads[][2] = {{"Actor", "GetActorValueMax"}};
+constexpr const char* kAvPctReads[][2] = {{"Actor", "GetActorValuePercentage"}};
+// GetDistance (00A2D0A0 > 002EDB90) combines both references' six position floats; during the section the main thread
+// moves pending projectiles (007EE3E0 > SetPosition 002EA960), so it runs inline only between plain references and
+// actors (form types 0x3D, 0x3E). Their posted moves are the order ledger's (the calling stack's) or another script's,
+// an order vanilla also gives two scripts.
+constexpr const char* kDistanceRead[][2] = {{"ObjectReference", "GetDistance"}};
 constexpr const char* kPure[][2] = {
     {"Math", "abs"}, {"Math", "acos"}, {"Math", "asin"}, {"Math", "atan"}, {"Math", "Ceiling"}, {"Math", "cos"},
     {"Math", "DegreesToRadians"}, {"Math", "Floor"}, {"Math", "pow"}, {"Math", "RadiansToDegrees"}, {"Math", "sin"},
@@ -590,7 +603,8 @@ void InstallDumpCap(uint32_t cap) {
 volatile LONG g_stopped = 0;  // the check saw an overlap, or the ledger was full: PIN's marks off for the session
 volatile bool g_ready = false;  // the kinds below are recorded
 // Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture), with its kind.
-enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind };  // kNeutral: registrations and waits
+// kNeutral: registrations and waits; kAvCur..kDistance: guarded reads (reads for the ledger, ArgsOk at the check)
+enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind, kAvCur, kAvMax, kAvPct, kDistance };
 struct KindSlot { uintptr_t fn; uint8_t kind; };
 KindSlot g_kinds[512];  // open addressing; about 100 used, written only before g_ready
 size_t KindHash(uintptr_t fn) { return (fn >> 4) * 0x9E3779B97F4A7C15ull >> 55; }
@@ -694,11 +708,49 @@ bool HookNativeCall() {
 }
 bool g_callHooked = false;
 
+// A script object's form: a form's handle holds its form ID in the low 32 bits and 0 in the top 16 (GetObjectForHandle
+// 009A20A0); TESDataHandler::GetForm 001E01A0 looks it up under the form map's read lock. 0 for anything else.
+uintptr_t ObjectForm(uintptr_t object) {
+    if (!object) return 0;
+    const uint64_t h = Read<uint64_t>(object + 0x20);  // BSScript::Object handle
+    return h >> 48 ? 0 : reinterpret_cast<uintptr_t (*)(uint32_t)>(g_exe + 0x1E01A0)(static_cast<uint32_t>(h));
+}
+// A Variable holding an object (raw type an ObjectTypeInfo, not an array): its Object; else 0.
+uintptr_t VarObject(uintptr_t var) {
+    const uintptr_t t = Read<uintptr_t>(var);
+    return t >= 16 && !(t & 1) ? Read<uintptr_t>(var + 8) : 0;
+}
+// The guarded reads' arguments, from AttemptFunctionCall's frame at the callable test (rbp as set at 0144E380): the
+// self object at rbp-0xC0, the argument array (Variables of 0x10 bytes) at rbp-0x60 with its count at rbp-0x50, as
+// 01461D00 reads them next. Anything not positively identified queues.
+bool ArgsOk(uint8_t kind, uintptr_t rbp) {
+    const uintptr_t args = Read<uintptr_t>(rbp - 0x60);
+    if (!args || Read<uint32_t>(rbp - 0x50) != 1) return false;
+    const uintptr_t self = ObjectForm(Read<uintptr_t>(rbp - 0xC0));
+    const auto plain = [](uintptr_t f) { return f && (Read<uint8_t>(f + 0x1A) == 0x3D || Read<uint8_t>(f + 0x1A) == 0x3E); };
+    if (kind == kDistance) return plain(self) && plain(ObjectForm(VarObject(args)));
+    const char* name = Read<uintptr_t>(args) == 2 ? Read<const char*>(args + 8) : nullptr;  // a string Variable
+    if (!name || !self || Read<uint8_t>(self + 0x1A) != 0x3E) return false;
+    const int av = reinterpret_cast<int (*)(const char*)>(g_exe + 0x43BEA0)(name);  // LookupActorValueByName, 0xA4: none
+    if (av < 0 || av >= 0xA4 || av == 0x1F || av == 0x27) return false;
+    const uintptr_t process = Read<uintptr_t>(self + 0xB8 + 0x40);  // the actor's ActorValueOwner +0x40, as 006B2230
+    const uintptr_t caches = process ? Read<uintptr_t>(process + 0x50) : 0;
+    if (!caches) return true;  // no caches: the getters compute and store nothing
+    const uint32_t flags = Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(g_exe + 0x20F6310) + 8 + av * 8) + 0x60);
+    const auto stale = [&](int bit, uintptr_t index, uintptr_t at) {  // index table, entry array at caches+at
+        if (!(flags >> bit & 1)) return false;
+        const int32_t i = Read<int32_t>(g_exe + index + av * 4);
+        const uintptr_t entries = Read<uintptr_t>(caches + at);
+        return i < 0 || !entries || Read<uint8_t>(entries + static_cast<uintptr_t>(i) * 8 + 4) != 0;
+    };
+    return !(kind != kAvMax && stale(18, 0x319B0E0, 0x30)) && !(kind != kAvCur && stale(19, 0x319B370, 0x48));
+}
+
 // At the tasklet call's callable test 0144E990 (IFunction slot 0x98, CanBeCalledFromTasklets), for every native or
 // script function a tasklet calls. A PIN-marked native runs inline only in the section, while the update does not
 // hold vm+0x9384 on another thread (an overlap also turns every PIN mark off for the session), and while its stack has
 // no write pending; else it queues (the vanilla path). NativeCall records the writes.
-bool Check(uintptr_t fn, uintptr_t stack) {
+bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     const bool r = reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98))(fn);
     if (!g_ready || g_stopped || !r) return r;
     // ScriptFunction::CanBeCalledFromTasklets 014796D0 (mov al,1): a script function, whose natives are checked
@@ -715,11 +767,12 @@ bool Check(uintptr_t fn, uintptr_t stack) {
     }
     if (kind == kNeutral) return true;
     if (Ledger(stack, 0)) return InterlockedIncrement64(&g_ordered), false;
+    if (kind >= kAvCur && !ArgsOk(kind, rbp)) return InterlockedIncrement64(&g_guarded), false;
     return true;
 }
 
 // The call 0144E990 goes to Check through a stub that also passes the stack (rbx, AttemptCall's second parameter,
-// kept from 0144E3A8) in rdx; the nop after the call keeps its 6 bytes.
+// kept from 0144E3A8) in rdx and AttemptCall's frame (rbp) in r8; the nop after the call keeps its 6 bytes.
 bool InstallCheck() {
     static const uint8_t b0[8] = {0x48, 0x8B, 0x4C, 0x24, 0x50, 0x48, 0x8B, 0x01},  // 0144E988: rcx = fn, rax = vtable
         b[8] = {0xFF, 0x90, 0x98, 0x00, 0x00, 0x00, 0x84, 0xC0};                      // 0144E990: call [rax+0x98]
@@ -727,8 +780,8 @@ bool InstallCheck() {
     if (memcmp(reinterpret_cast<void*>(g_exe + 0x144E988), b0, 8) || memcmp(reinterpret_cast<void*>(g_exe + 0x144E990), b, 8) ||
         !(sb = Stub()))
         return false;
-    memcpy(sb, "\x48\x8B\xD3", 3);  // mov rdx,rbx
-    AbsJump(sb + 3, reinterpret_cast<uintptr_t>(&Check));
+    memcpy(sb, "\x48\x8B\xD3\x49\x89\xE8", 6);  // mov rdx,rbx; mov r8,rbp
+    AbsJump(sb + 6, reinterpret_cast<uintptr_t>(&Check));
     uint8_t pb[8] = {0xE8, 0, 0, 0, 0, 0x90, 0x84, 0xC0};
     const int32_t rb = static_cast<int32_t>(reinterpret_cast<intptr_t>(sb) - static_cast<intptr_t>(g_exe + 0x144E995));
     memcpy(pb + 1, &rb, 4);
@@ -874,15 +927,16 @@ void Install() {
     if (actorReads) mark(kSerial, kOther, false), g_unmarks += static_cast<int>(std::size(kSerial));
     const auto each = [&](bool callable) {
         if (fast) mark(kPure, kPureKind, callable);
-        if (actorReads) mark(kActorReads, kRead, callable);
-        if (tasklets) mark(kTasklet, kRead, callable);
+        if (actorReads) mark(kActorReads, kRead, callable), mark(kAvCurReads, kAvCur, callable),
+            mark(kAvPctReads, kAvPct, callable);
+        if (tasklets) mark(kTasklet, kRead, callable), mark(kDistanceRead, kDistance, callable);
         if (registrations) mark(kRegister, kNeutral, callable, kRegisterAB);
         if (latent) mark(kLatent, kNeutral, callable);
         if (functors) mark(kFunctors, kWrite, callable, 0);
         if (writers) mark(kWriters, kWrite, callable, 0);
         if (keyword) mark(kGuarded, kWrite, callable, 0);
         if (cheapReads) mark(kCheapReads, kRead, callable);
-        if (parity) mark(kParity, kRead, callable);
+        if (parity) mark(kParity, kRead, callable), mark(kAvMaxReads, kAvMax, callable);
     };
     each(false);
     g_ready = true;
