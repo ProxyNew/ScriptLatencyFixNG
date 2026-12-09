@@ -236,6 +236,30 @@ constexpr const char* kAuditWrites[][2] = {
     {"Game", "SetAllowFlyingMountLandingRequests"}, {"Game", "SetCameraTarget"}, {"Game", "SetInChargen"},
     {"Game", "SetSittingRotation"}, {"Game", "SetSunGazeImageSpaceModifier"}, {"Game", "ShakeController"},
     {"Topic", "Add"}, {"Weather", "ForceActive"}};
+// Batch 1b: writes whose code was read through every vtable and function-pointer call for the object types a script
+// can pass (no inline event): QueuePostRenderCall functors, task-queue and story-event posts, the audio message queue,
+// and LOS, sleep and tracked-stats registrations (handle policy and the VM's registration sets). Not
+// Debug.PlayerMoveToAndWait (writes the player's move request field by field unlocked), Game.RequestModel (two
+// resource vfuncs unresolved), RemoveDependentAnimatedObjectReference (can add a ragdoll to the Havok world inline).
+constexpr const char* kAuditWrites1b[][2] = {
+    {"ActiveMagicEffect", "RegisterForLOS"}, {"ActiveMagicEffect", "RegisterForSingleLOSGain"},
+    {"ActiveMagicEffect", "RegisterForSingleLOSLost"}, {"ActiveMagicEffect", "RegisterForSleep"},
+    {"ActiveMagicEffect", "RegisterForTrackedStatsEvent"}, {"ActiveMagicEffect", "UnregisterForLOS"},
+    {"ActiveMagicEffect", "UnregisterForSleep"}, {"ActiveMagicEffect", "UnregisterForTrackedStatsEvent"},
+    {"Actor", "AttachAshPile"}, {"Actor", "MoveToPackageLocation"}, {"Actor", "RemovePerk"}, {"Actor", "Resurrect"},
+    {"Actor", "SetForcedLandingMarker"}, {"Actor", "SetSubGraphFloatVariable"}, {"Actor", "StartCombat"},
+    {"Cell", "Reset"}, {"Debug", "DebugChannelNotify"}, {"Faction", "SendPlayerToJail"}, {"Form", "PlayerKnows"},
+    {"Form", "RegisterForLOS"}, {"Form", "RegisterForSingleLOSGain"}, {"Form", "RegisterForSingleLOSLost"},
+    {"Form", "RegisterForSleep"}, {"Form", "RegisterForTrackedStatsEvent"}, {"Form", "UnregisterForLOS"},
+    {"Form", "UnregisterForSleep"}, {"Form", "UnregisterForTrackedStatsEvent"},
+    {"Game", "AddHavokBallAndSocketConstraint"}, {"Game", "QueryStat"}, {"Game", "RemoveHavokConstraints"},
+    {"Game", "UsingGamepad"}, {"Keyword", "SendStoryEvent"}, {"Keyword", "SendStoryEventAndWait"},
+    {"ObjectReference", "AddDependentAnimatedObjectReference"}, {"ObjectReference", "ApplyHavokImpulse"},
+    {"ObjectReference", "DamageObject"}, {"ObjectReference", "DropObject"},
+    {"ObjectReference", "ForceAddRagdollToWorld"}, {"ObjectReference", "ForceRemoveRagdollFromWorld"},
+    {"ObjectReference", "Reset"}, {"ObjectReference", "SetAnimationVariableBool"}, {"ObjectReference", "SetScale"},
+    {"ObjectReference", "TetherToHorse"}, {"Sound", "SetInstanceVolume"}, {"Sound", "StopInstance"},
+    {"Utility", "SetINIBool"}, {"Utility", "SetINIInt"}};
 // Natives the game itself marks callable that change no game state, so calling one leaves no write pending for the
 // order ledger (below). The game's other marks (AddItem, Enable, Disable, Spell.Cast, GlobalVariable.SetValue, alias
 // and registration writers) count as writes, as does every native not listed here or in PIN's read tables.
@@ -992,7 +1016,8 @@ void Install() {
         if (keyword) mark(kGuarded, kWrite, callable, 0);
         if (cheapReads) mark(kCheapReads, kRead, callable);
         if (parity) mark(kParity, kRead, callable), mark(kAvMaxReads, kAvMax, callable);
-        if (audited) mark(kAuditReads, kRead, callable), mark(kAuditWrites, kWrite, callable);
+        if (audited)
+            mark(kAuditReads, kRead, callable), mark(kAuditWrites, kWrite, callable), mark(kAuditWrites1b, kWrite, callable);
     };
     each(false);
     g_ready = true;
