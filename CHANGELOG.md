@@ -6,6 +6,16 @@ Defaults as measured together in one build (proof jobs 1078, 1079, 1082, 1083, 1
 switch on except TaskletFunctors, ExtraRounds 1, Rollover on, NoStackDumps on, ErrorSkipFormat on, ErrorRepeatCap 10,
 OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
 
+- 0.6.0. New TaskletWriters (on, under FastMode): ObjectReference.BlockActivation (the extra-data list's write lock),
+  Utility.SetINIFloat (one aligned store to a setting the load built) and Actor.RemoveSpell run at once. RemoveSpell
+  only queues task 0x5d: its push (00650340 to 0064FF30) always returns 1, and the flag of the inline branch is cleared
+  only at a reload (001B9AB0) and after the main loop (00641C60), never inside the script update.
+- TaskletRegistrations also covers RegisterForUpdate, RegisterForUpdateGameTime, UnregisterForUpdate and
+  UnregisterForUpdateGameTime on forms and effects (the update lists under the VM's lock vm+0x714, as the game's
+  marked Alias twins).
+- New WritersAB (measuring, 0 off) with WritersABOnFirst: flips the TaskletWriters marks, the new registrations and
+  the TaskletFunctors marks every N seconds in one launch, logging `writers=<0|1> qpc= time=`.
+
 - New SharedReads (on; real-load proof with a save, jobs pvm-04 to pvm-06): a listed read whose object another script holds runs at once on its script thread
   instead of a frame later in the main thread's message slice; checked at the call sites 0144E621 and 0144E990, off
   with FastMode=0 (so beside Papyrus Tweaks' native speed-up), and off for the session when the main thread's script update is seen during a

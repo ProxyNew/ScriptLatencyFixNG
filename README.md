@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Fifteen switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCap defaults to 10, ExtraRounds
+Sixteen switches; TaskletFunctors is off by default, the rest are on (ErrorRepeatCap defaults to 10, ExtraRounds
 to 1, DumpStackCap to 500), and one size (LogQueueKB).
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
@@ -22,7 +22,8 @@ to 1, DumpStackCap to 500), and one size (LogQueueKB).
   IsCompleted, Utility.RandomFloat, RandomInt, GetCurrentGameTime, Actor.IsDead, IsWeaponDrawn, GetCombatTarget,
   ObjectReference.GetCurrentLocation, GetLinkedRef, GetAngleX/Y/Z, Quest.IsStopping) run straight away instead of
   waiting for a later slice.
-- `TaskletRegistrations`: RegisterForSingleUpdate on effects and forms registers at once, as on aliases. It has its own
+- `TaskletRegistrations`: RegisterForSingleUpdate, RegisterForUpdate, RegisterForUpdateGameTime, UnregisterForUpdate and
+  UnregisterForUpdateGameTime on effects and forms register or unregister at once, as on aliases. It has its own
   switch: TaskletNatives=0, which in 0.4.0 left every function waiting, no longer turns this off.
 - `TaskletActorReads`: nine actor and inventory reads (Actor.IsInCombat, GetActorValue, GetActorValuePercentage,
   IsInFaction, GetFactionRank, IsSneaking, ObjectReference.GetItemCount, Form.HasKeyword,
@@ -32,6 +33,9 @@ to 1, DumpStackCap to 500), and one size (LogQueueKB).
   start their wait or registration at once instead of a slice later, as the game's own Enable does.
 - `TaskletFunctors` (off): ObjectReference.MoveTo, SetPosition and SetAngle hand their change to the game at once
   instead of waiting a slice; the game applies it at the same point as before (after the frame's render).
+- `TaskletWriters`: three writers that change game data only under the game's own lock or queue
+  (ObjectReference.BlockActivation, Utility.SetINIFloat, Actor.RemoveSpell) run at once instead of waiting a slice.
+  RemoveSpell still only queues the removal, which the game applies where it did before.
 - `TaskletCheapReads`: nine reads that write nothing (Location.IsChild, Weather.GetClassification,
   Actor.IsCommandedActor, GetSleepState, ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation,
   Package.GetTemplate, Cell.IsInterior) run at once. Most read one stored value; GetWorldSpace and GetEditorLocation
@@ -94,7 +98,13 @@ LogQueueKB=2048
 DumpStackCap=500
 SharedReads=1
 SharedReadsAB=0
+TaskletWriters=1
+WritersAB=0
 ```
+
+`WritersAB` (seconds, 0 off) is for measuring: it turns the TaskletWriters marks, the update registrations above
+RegisterForSingleUpdate and the TaskletFunctors marks off and on with that period and logs each flip; it starts off, or
+on with `WritersABOnFirst=1`.
 
 The log, `PapyrusImprovementsNG.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
 log (beside the DLL when that folder is missing): what was installed, then one counts line a minute.
@@ -116,6 +126,8 @@ log (beside the DLL when that folder is missing): what was installed, then one c
   running during such a read, the lever turns itself off for the session and logs it (overlap); while a save freezes
   the scripts, a read waits as before (frozen). A main-thread native that starts after the check is not seen. A save
   freeze that ends between the check's two reads looks like an overlap and turns the lever off for that session.
+- TaskletRegistrations and TaskletWriters: an update registration, an activation block, an ini value or a spell removal
+  may take effect one frame earlier than before, so its order against another script's queued call may change.
 - OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
 
 ## Build

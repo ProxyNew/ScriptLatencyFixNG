@@ -1,12 +1,13 @@
-// Papyrus Improvements NG 0.5.0: an SKSE plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and
+// Papyrus Improvements NG 0.6.0: an SKSE plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletCheapReads, TaskletParity, Rollover, ExtraRounds,
-// NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, SharedReads, SharedReadsAB,
-// SharedReadsABOnFirst; FastMode gates every Tasklet* switch, ExtraRounds and SharedReads). With ExtraRounds the VM update job runs up to that many more
-// rounds a frame while calls wait. Log: PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus
-// Tweaks' native speed-up (its jmp at 0144E98D) FastMode and SharedReads are off.
+// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletWriters, TaskletCheapReads, TaskletParity, Rollover,
+// ExtraRounds, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, SharedReads,
+// SharedReadsAB, SharedReadsABOnFirst, WritersAB, WritersABOnFirst; FastMode gates every Tasklet* switch, ExtraRounds
+// and SharedReads). With ExtraRounds the VM update job runs up to that many more rounds a frame while calls wait. Log:
+// PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at
+// 0144E98D) FastMode and SharedReads are off.
 #define NOMINMAX
 #include <windows.h>
 #include <shlobj.h>
@@ -99,7 +100,18 @@ constexpr const char* kTasklet[][2] = {{"Game", "GetPlayer"}, {"Utility", "GetCu
 // The body of Alias.RegisterForSingleUpdate, which the game itself marks: 009C1950 inserts under vm+0x714.
 // Not RegisterForAnimationEvent: 00997B30 finds and inserts in the reference's callback hash map (00999DF0, 00999010,
 // 00999A30) after releasing the registry lock, so two inline calls on one reference would race one unlocked insert.
-constexpr const char* kRegister[][2] = {{"ActiveMagicEffect", "RegisterForSingleUpdate"}, {"Form", "RegisterForSingleUpdate"}};
+// The repeating and removing twins on forms (00A1F0B0, 00A1F110, 00A1F4A0, 00A1F4F0) and effects (009E3DA0, 009E3E00,
+// 009E4260, 009E42B0) reach only 009C1950, 009C1D50, 009C1C60 or 009C2040 after the handle lookup, each under the same
+// vm+0x714 over the lists vm+0x720 and vm+0x738; the game marks the four Alias twins (009FBAA0, 009FBB00, 009FBEA0,
+// 009FBEF0). Rows from kRegisterAB on join WritersAB.
+constexpr const char* kRegister[][2] = {{"ActiveMagicEffect", "RegisterForSingleUpdate"}, {"Form", "RegisterForSingleUpdate"},
+                                        {"Form", "RegisterForUpdate"}, {"Form", "RegisterForUpdateGameTime"},
+                                        {"Form", "UnregisterForUpdate"}, {"Form", "UnregisterForUpdateGameTime"},
+                                        {"ActiveMagicEffect", "RegisterForUpdate"},
+                                        {"ActiveMagicEffect", "RegisterForUpdateGameTime"},
+                                        {"ActiveMagicEffect", "UnregisterForUpdate"},
+                                        {"ActiveMagicEffect", "UnregisterForUpdateGameTime"}};
+constexpr size_t kRegisterAB = 2;
 // Latent waits and game-time registrations, built as the game's own marked Enable is (NativeLatentFunction1, shared Call
 // 0143DC00, +0x42 set): Wait, WaitMenuMode and WaitGameTime (009C14F0, 009C1660, 009C17D0) insert the stack under the
 // VM's spinlock vm+0x69C, a wait <= 0 returning at once; RegisterForSingleUpdateGameTime (009C1D50) inserts under
@@ -114,12 +126,21 @@ constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "Ge
                                           {"Actor", "IsSneaking"},
                                           {"ObjectReference", "GetItemCount"}, {"Form", "HasKeyword"}, {"FormList", "GetAt"}};
 // Writers that only check the reference and hand the change on, as the game's own marked AddItem and Enable do: MoveTo,
-// SetPosition and SetAngle queue their functor through QueuePostRenderCall and return latent. Not RemoveSpell: its
-// QueueRemoveSpell (006595D0) runs Actor::RemoveSpell inline when the task queue is off or its push fails. Not
-// MoveToNode: it walks the target's 3D (vfunc +0x380, then +0x150 by name) holding no reference, which a tasklet could
-// read while the 3D is released.
+// SetPosition and SetAngle queue their functor through QueuePostRenderCall and return latent. RemoveSpell queues a
+// task, not a functor: kWriters. Not MoveToNode: it walks the target's 3D (vfunc +0x380, then +0x150 by name) holding
+// no reference, which a tasklet could read while the 3D is released.
 constexpr const char* kFunctors[][2] = {{"ObjectReference", "MoveTo"}, {"ObjectReference", "SetPosition"},
                                         {"ObjectReference", "SetAngle"}};
+// Writers whose change goes through an engine lock or queue (TaskletWriters): two tasklets serialize there, and the
+// main thread's readers take the same lock or run the queued task where they ran it before. A race changes order only.
+constexpr const char* kWriters[][2] = {
+    // 00A2C600: ExtraFlags changed under the extra-data list's write lock +0x18 (0016D130), AddChange 00600BE0 under +0x30
+    {"ObjectReference", "BlockActivation"},
+    // 00A4C950: finds the setting in the list +0x118 (A4D7B0, 367270; built at load, never grown), one aligned dword store
+    {"Utility", "SetINIFloat"},
+    // 009E75F0: task 0x5d through 006595D0 and 00650340 (spin on queue+8) to 0064FF30, which always returns 1; the
+    // inline branch's flag 020130B8 is cleared only by 001B9AB0 (reload) and 00641C60 (after the main loop)
+    {"Actor", "RemoveSpell"}};
 // Reads of one aligned field, a parent chain or a getter of the same kind (a value being changed is read whole, at
 // worst a frame old), writing nothing: Location.IsChild (+0x48 chain), Weather.GetClassification (+0x66F),
 // Actor.IsCommandedActor (+0x206), GetSleepState (+0xC8), ObjectReference.GetParentCell (+0x60), Package.GetTemplate,
@@ -685,6 +706,49 @@ void InstallSharedReads(UINT ab) {
         CloseHandle(t);
 }
 
+// --- WritersAB (measuring): the new marks flipped in one launch ------------------------------------------------------
+// While Install marks, a stub on NativeFunctionBase::SetCallableFromTasklets (0143DBF0, the IFunction slot +0xA0 that
+// 01446280 calls) records each IFunction it sets; kWriters, kRegister from kRegisterAB and kFunctors keep theirs. Then
+// the game's bytes return and a thread stores those functions' callable byte +0x41 (CanBeCalledFromTasklets 0143DBE0,
+// called at 0144E990) every s seconds, logging writers=<0|1> qpc= time=. A store races one call's choice between inline
+// and queued, both safe; slot 25 is never called again.
+volatile uintptr_t g_setFn = 0;
+uintptr_t g_abFns[64];
+int g_abCount = 0;
+volatile LONG g_writers = 1;
+void SetWriters(LONG on) {
+    InterlockedExchange(&g_writers, on);
+    for (int i = 0; i < g_abCount; ++i)
+        *reinterpret_cast<volatile uint8_t*>(g_abFns[i] + 0x41) = static_cast<uint8_t>(on);
+}
+DWORD WINAPI WritersLoop(void* s) {
+    for (;;) {
+        LARGE_INTEGER q;
+        QueryPerformanceCounter(&q);
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        Line("writers=%ld qpc=%lld time=%02u:%02u:%02u", g_writers, q.QuadPart, t.wHour, t.wMinute, t.wSecond);
+        Sleep(static_cast<DWORD>(reinterpret_cast<uintptr_t>(s)) * 1000);
+        SetWriters(!g_writers);
+    }
+}
+// on: the stub in place (false when 0143DBF0 is not the game's code or no stub page); else the game's bytes back.
+bool Capture(bool on) {
+    static const uint8_t game[8] = {0x88, 0x51, 0x41, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC};  // mov [rcx+0x41],dl; ret
+    if (!on) return Store8(0x143DBF0, game), true;
+    uint8_t* s = nullptr;
+    if (memcmp(reinterpret_cast<void*>(g_exe + 0x143DBF0), game, 8) || !(s = Stub())) return false;
+    const uintptr_t at = reinterpret_cast<uintptr_t>(&g_setFn);
+    memcpy(s, "\x88\x51\x41\x48\xB8", 5);  // mov [rcx+0x41],dl; mov rax,&g_setFn
+    memcpy(s + 5, &at, 8);
+    memcpy(s + 13, "\x48\x89\x08\xC3", 4);  // mov [rax],rcx; ret
+    uint8_t p[8] = {0xE9, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC};
+    const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(s) - static_cast<intptr_t>(g_exe + 0x143DBF5));
+    memcpy(p + 1, &r, 4);
+    Store8(0x143DBF0, p);
+    return true;
+}
+
 // Runs once both the VM (SKSE's Papyrus callback) and kDataLoaded have been seen, on the thread of the later one.
 void Install() {
     if (!g_vm || !g_dataLoaded || g_installed) return;
@@ -704,11 +768,12 @@ void Install() {
     const bool fast = !pt && on("FastMode", 1);
     const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
                actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
-               functors = fast && on("TaskletFunctors", 0), cheapReads = fast && on("TaskletCheapReads", 1),
+               functors = fast && on("TaskletFunctors", 0), writers = fast && on("TaskletWriters", 1),
+               cheapReads = fast && on("TaskletCheapReads", 1),
                parity = actorReads && on("TaskletParity", 1), rollover = on("Rollover", 1);  // parity needs the guard
     Line("FastMode=%d TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d "
-         "TaskletFunctors=%d TaskletCheapReads=%d TaskletParity=%d Rollover=%d", fast, tasklets, registrations,
-         actorReads, latent, functors, cheapReads, parity, rollover);
+         "TaskletFunctors=%d TaskletWriters=%d TaskletCheapReads=%d TaskletParity=%d Rollover=%d", fast, tasklets,
+         registrations, actorReads, latent, functors, writers, cheapReads, parity, rollover);
     const bool noDumps = on("NoStackDumps", 1);
     if (noDumps) NoStackDumps();
     else Line("NoStackDumps=0: left");
@@ -719,18 +784,37 @@ void Install() {
     if (!fast || !on("SharedReads", 1)) Line(fast ? "SharedReads=0: left" : "SharedReads: off with FastMode off");
     else InstallSharedReads(Ini("SharedReadsAB", 0));
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
-    const auto mark = [&](const auto& table, bool callable) {
-        for (const auto& n : table) reinterpret_cast<Mark>(vt[25])(g_vm, n[0], "", n[1], callable);
+    const UINT ab = Ini("WritersAB", 0);
+    const bool capture = ab && Capture(true);
+    const auto mark = [&](const auto& table, bool callable, size_t abFrom = SIZE_MAX) {  // rows from abFrom: WritersAB
+        for (size_t i = 0; i < std::size(table); ++i) {
+            g_setFn = 0;
+            reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], callable);
+            if (i >= abFrom && g_setFn && g_abCount < static_cast<int>(std::size(g_abFns)))
+                g_abFns[g_abCount++] = g_setFn;
+        }
         (callable ? g_marks : g_unmarks) += static_cast<int>(std::size(table));
     };
     if (actorReads) mark(kSerial, false), mark(kActorReads, true);  // writers first
     if (tasklets) mark(kTasklet, true);
-    if (registrations) mark(kRegister, true);
+    if (registrations) mark(kRegister, true, kRegisterAB);
     if (latent) mark(kLatent, true);
-    if (functors) mark(kFunctors, true);
+    if (functors) mark(kFunctors, true, 0);
+    if (writers) mark(kWriters, true, 0);
     if (cheapReads) mark(kCheapReads, true);
     if (parity) mark(kParity, true);
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
+    if (ab && !capture) Line("WritersAB: skipped, 0143DBF0 is not the game's code or no stub page");
+    if (capture) {
+        Capture(false);
+        SetWriters(Ini("WritersABOnFirst", 0) ? 1 : 0);
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        Line("WritersAB=%u: %d functions flipped qpf=%lld", ab, g_abCount, f.QuadPart);
+        const auto period = reinterpret_cast<void*>(static_cast<uintptr_t>(ab));
+        if (const HANDLE t = CreateThread(nullptr, 0, &WritersLoop, period, 0, nullptr))
+            CloseHandle(t);
+    }
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_msPerTick = 1000.0 / static_cast<double>(f.QuadPart);
@@ -769,7 +853,7 @@ struct VersionData {
     uint32_t versionIndependenceEx, versionIndependence, compatibleVersions[16], seVersionRequired;
 };
 __declspec(dllexport) VersionData SKSEPlugin_Version = {
-    1, 5u << 16, "PapyrusImprovementsNG", "", "", 1, 0, {(1u << 24) | (6u << 16) | (1170u << 4)}, 0};
+    1, 6u << 16, "PapyrusImprovementsNG", "", "", 1, 0, {(1u << 24) | (6u << 16) | (1170u << 4)}, 0};
 
 struct SKSEInterface {
     uint32_t skseVersion, runtimeVersion, editorVersion, isEditor;
@@ -807,10 +891,10 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         g_log = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     if (skse->runtimeVersion != SKSEPlugin_Version.compatibleVersions[0]) {
-        Line("Papyrus Improvements NG 0.5.0: runtime %08X is not 1.6.1170, nothing installed", skse->runtimeVersion);
+        Line("Papyrus Improvements NG 0.6.0: runtime %08X is not 1.6.1170, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Papyrus Improvements NG 0.5.0 for Skyrim SE 1.6.1170");
+    Line("Papyrus Improvements NG 0.6.0 for Skyrim SE 1.6.1170");
     // ExtraRounds: swapped here, before WinMain copies the job table slot into its job list; Install arms it.
     const UINT rounds = Ini("ExtraRounds", 1);
     auto* slot = reinterpret_cast<uintptr_t*>(g_exe + 0x2011A90);
