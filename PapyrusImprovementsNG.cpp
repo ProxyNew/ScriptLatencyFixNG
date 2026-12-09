@@ -183,6 +183,7 @@ constexpr const char* kParity[][2] = {{"Cell", "IsAttached"}, {"ObjectReference"
                                       {"Actor", "HasMagicEffectWithKeyword"}, {"Game", "FindClosestActor"},
                                       {"Game", "FindClosestReferenceOfAnyTypeInList"},
                                       {"Game", "FindRandomReferenceOfAnyTypeInList"}};
+// Not Game.GetGameSettingString: SKSE's Game.SetGameSettingString runs on tasklets and frees the old string.
 // TaskletAudited: natives the precise native audit (9 Dec) rated MOVE with no guard and found to dispatch no engine
 // event inline (static reach of direct calls; for the writes the finding is rated certain): each reads or writes
 // only data no thread beside the section changes unordered, by the single-word rule or under the lock its writers
@@ -211,7 +212,7 @@ constexpr const char* kAuditReads[][2] = {
     {"Faction", "GetStolenItemValueCrime"}, {"Faction", "GetStolenItemValueNoCrime"},
     {"Faction", "IsFactionInCrimeGroup"}, {"Faction", "IsPlayerExpelled"}, {"Form", "GetFormID"},
     {"Form", "GetGoldValue"}, {"FormList", "Find"}, {"Game", "GetGameSettingFloat"}, {"Game", "GetGameSettingInt"},
-    {"Game", "GetGameSettingString"}, {"Game", "GetPlayerGrabbedRef"}, {"Game", "GetPlayersLastRiddenHorse"},
+    {"Game", "GetPlayerGrabbedRef"}, {"Game", "GetPlayersLastRiddenHorse"},
     {"Game", "GetSunPositionY"}, {"Game", "GetSunPositionZ"}, {"Game", "IsActivateControlsEnabled"},
     {"Game", "IsCamSwitchControlsEnabled"}, {"Game", "IsFastTravelControlsEnabled"},
     {"Game", "IsFightingControlsEnabled"}, {"Game", "IsJournalControlsEnabled"},
@@ -1016,7 +1017,8 @@ void Install() {
         }
         if (callable) g_marks += static_cast<int>(std::size(table));
     };
-    if (actorReads) mark(kSerial, kOther, false), g_unmarks += static_cast<int>(std::size(kSerial));
+    // kSerial also keeps SKSE's FormList.AddForms (callable from tasklets) off FormList.Find's tasklet (TaskletAudited).
+    if (actorReads || audited) mark(kSerial, kOther, false), g_unmarks += static_cast<int>(std::size(kSerial));
     const auto each = [&](bool callable) {
         if (fast) mark(kPure, kPureKind, callable);
         if (actorReads) mark(kActorReads, kRead, callable), mark(kAvCurReads, kAvCur, callable),

@@ -41,7 +41,7 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   ObjectReference.GetBaseObject, FormList.GetSize, HasForm, Actor.IsEquipped, GetEquippedWeapon,
   HasMagicEffectWithKeyword, Game.FindClosestActor, FindClosestReferenceOfAnyTypeInList,
   FindRandomReferenceOfAnyTypeInList) run at once. It needs TaskletActorReads, whose guard keeps their writers waiting.
-- `TaskletAudited`: 114 reads and 66 writes (FastMode) a full audit of the game's native functions found safe to run
+- `TaskletAudited`: 113 reads and 66 writes (FastMode) a full audit of the game's native functions found safe to run
   at once: each reads or writes only data no other thread changes during the script update, or only hands its work
   to the game for later, and none sends a game event that other mods listen to.
   It also runs 19 guarded rows whose guard is the order ledger (a script's read waits for its own earlier write, as

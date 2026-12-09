@@ -19,7 +19,7 @@
   game applied the change (a RemoveSpell, then HasMagicEffectWithKeyword still true; a DisableNoWait, then Is3DLoaded
   still true), an order the unmodded game never gives. With it off, the write-then-read test passes every case the
   unmodded game passes (job pvm-14c); with it on, two fail in every round (pvm-14b).
-- New TaskletAudited (on): 114 reads and 66 writes run at once, from a full audit of the game's native functions
+- New TaskletAudited (on): 113 reads and 66 writes run at once, from a full audit of the game's native functions
   (each checked against every thread that runs beside the script update, a loader-thread trace, and inline game
   events). A missing function is logged as "mark: <Class>.<Name> not found".
 - TaskletAudited: 19 rows the audit rated movable with the order ledger as their guard, and with TaskletActorReads 24
