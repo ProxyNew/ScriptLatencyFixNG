@@ -6,8 +6,8 @@
   which applies it after the script update; a function moved to run at once could read the old state (IsInFaction
   after the script's own AddToFaction, IsDead after Kill, HasMagicEffectWithKeyword after RemoveSpell, IsStopping
   after Stop). Now, once a script calls any function that may change game data, its moved reads and writes wait for
-  the next slice until the game has applied the change, as in the unmodded game; after a save loads they all wait
-  until no call is left queued from the save. The log line `ordered=` counts the calls this sent to the slice.
+  the next slice until the game has applied the change, as in the unmodded game. A call the slice runs (also one a
+  loaded save queued) counts from the frame it runs in. The log line `ordered=` counts the calls this sent to the slice.
 - The moved functions run at once only in the engine's script update. The engine also resumes scripts in two later
   passes (beside the render, and after it), where they now wait as in the unmodded game.
 - GetActorValue, GetActorValuePercentage and GetActorValueMax wait again: reading a cached actor value refreshes the

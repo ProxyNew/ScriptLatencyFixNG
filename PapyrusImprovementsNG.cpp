@@ -317,17 +317,8 @@ void Rounds(void* a, void* b, void* c, void* d) {
 // frame's job also starts a new epoch for the order ledger: Job_Post_process applied the previous frame's tasks.
 volatile LONG g_epoch = 1;
 volatile bool g_inSection = false;
-// A loaded save restores stacks waiting in a queued call the order ledger never saw. From kPreLoadGame (2) every stack
-// counts as marked; from kPostLoadGame (1) until a frame starts with no call waiting (vm+0x8278): every restored call
-// then ran in an earlier slice, and that frame's Job_Post_process applied what it posted.
-volatile LONG g_afterLoad = 0;
-volatile LONG64 g_loadFrames = 0;  // frames the last load window lasted
 void RoundsJob(void* a, void* b, void* c, void* d) {
     InterlockedIncrement(&g_epoch);
-    if (g_afterLoad == 1) {
-        ++g_loadFrames;
-        if (Read<int32_t>(g_vm + 0x8278) <= 0) g_afterLoad = 0, Line("load window: %lld frames", g_loadFrames);
-    }
     g_inSection = true;
     Rounds(a, b, c, d);
     g_inSection = false;
@@ -645,9 +636,7 @@ void InstallDumpCap(uint32_t cap) {
 // --- the overlap check and the order ledger, at the tasklet call's callable test --------------------------------
 volatile LONG g_stopped = 0;  // the check saw an overlap, or the ledger was full: PIN's marks off for the session
 volatile bool g_ready = false;  // the kinds below are recorded
-// Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture), and its kind.
-uintptr_t g_marked[160];
-volatile LONG g_markedCount = 0;
+// Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture), with its kind.
 enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind };  // kNeutral: registrations and waits
 struct KindSlot { uintptr_t fn; uint8_t kind; };
 KindSlot g_kinds[512];  // open addressing; about 100 used, written only before g_ready
@@ -675,26 +664,27 @@ int UpdateBeside() {
                : 2;
 }
 void Unmark() {
-    for (LONG i = 0; i < g_markedCount; ++i) *reinterpret_cast<volatile uint8_t*>(g_marked[i] + 0x41) = 0;
+    for (const KindSlot& k : g_kinds)
+        if (k.fn && k.kind != kPureKind) *reinterpret_cast<volatile uint8_t*>(k.fn + 0x41) = 0;
 }
 void Stop(const char* why) {
     if (InterlockedExchange(&g_stopped, 1)) return;
     Unmark();
-    Line("%s; %ld PIN marks off for the session", why, g_markedCount);
+    Line("%s; PIN marks off for the session", why);
 }
 
 // The order ledger: a script's own read must see its own earlier write. Many writers only post their work (the task
 // queue 006595D0, functors, the story teller, the player's teleport request), which the main thread applies after
 // the section; in vanilla the script's next call waits for the next frame's message slice and sees it. So once a
-// stack calls a native that may write (any native but PIN's reads, waits and registrations and kPure) it is marked
+// stack runs a native that may write (any native but PIN's reads, waits and registrations and kPure) it is marked
 // until the posted work is applied, and its PIN-marked reads and writes queue meanwhile, as in vanilla:
-//  - a write that runs inline in the section: this epoch (Job_Post_process applies it before the next section);
+//  - run inline in the section: this epoch (Job_Post_process applies it before the next section);
 //  - inline outside the section (lists 4 and 6, partly after Job_Post_process's drain): through the next epoch;
-//  - queued to the message slice: pending until the stack resumes, then this epoch (the slice ran it this frame).
+//  - queued: when the message slice runs it (SliceCall), the epoch it runs in, whichever way it was queued (the
+//    object's lock held, the callable test, a save's restored stacks re-queued by the loader 01452780).
 // Entries are keyed by Stack* (rbx at 0144E988); a slot whose mark expired is free. A reused Stack* meets at most an
 // old mark: one extra queued call. Reads of another script's pending write stay one frame early, as an order vanilla
 // also gives two scripts.
-constexpr LONG kPending = MAXLONG;
 struct LedgerMark { uintptr_t stack; LONG until; };
 LedgerMark g_ledger[16384];
 SRWLOCK g_ledgerLock = SRWLOCK_INIT;
@@ -711,46 +701,60 @@ bool Ledger(uintptr_t stack, LONG until) {
         if (m.stack == stack) at = &m;
         else if (!free && (!m.stack || m.until < epoch)) free = &m;
     }
-    bool marked = false;
-    if (at) {
-        if (at->until == kPending) at->until = epoch;  // the stack resumed: its queued call ran this frame or earlier
-        marked = at->until >= epoch || g_afterLoad;
-        if (until > at->until) at->until = until;
-    } else {
-        marked = g_afterLoad != 0;
-        if (until && free) *free = {stack, until};
-    }
+    const bool marked = at && at->until >= epoch;
+    if (at && until > at->until) at->until = until;
+    else if (!at && until && free) *free = {stack, until};
     ReleaseSRWLockExclusive(&g_ledgerLock);
     if (until && !at && !free) return Stop("order ledger full"), true;
     return marked;
 }
 
+// The message slice's call of a queued native (ProcessMessageQueue 0144F620 at 0144F7AE, AttemptFunctionCall with
+// param_4 0): the call runs now, on this thread, so its stack is marked for this epoch (next, outside the section).
+using Attempt = int (*)(uintptr_t, uintptr_t, void*, uint8_t);
+int SliceCall(uintptr_t vm, uintptr_t stack, void* obj, uint8_t tasklet) {
+    if (g_ready && stack) Ledger(stack, g_epoch + !g_inSection);
+    return reinterpret_cast<Attempt>(g_exe + 0x144E370)(vm, stack, obj, tasklet);
+}
+// Patched at plugin load, before any script runs (the rel32 spans two qwords): the call's target becomes a stub.
+bool HookSliceCall() {
+    uint8_t* c = reinterpret_cast<uint8_t*>(g_exe + 0x144F7AE);
+    int32_t rel;
+    memcpy(&rel, c + 1, 4);
+    uint8_t* stub;
+    if (c[0] != 0xE8 || c + 5 + rel != reinterpret_cast<uint8_t*>(g_exe + 0x144E370) || !(stub = Stub())) return false;
+    AbsJump(stub, reinterpret_cast<uintptr_t>(&SliceCall));
+    rel = static_cast<int32_t>(stub - (c + 5));
+    DWORD old;
+    VirtualProtect(c, 5, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(c + 1, &rel, 4);
+    VirtualProtect(c, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), c, 5);
+    return true;
+}
+bool g_sliceHooked = false;
+
 // At the tasklet call's callable test 0144E990 (IFunction slot 0x98, CanBeCalledFromTasklets), for every native or
 // script function a tasklet calls. A PIN-marked native runs inline only in the section, while the update does not
 // hold vm+0x9384 on another thread (an overlap also turns every PIN mark off for the session), and while its stack has
-// no write pending; else it queues (the vanilla path). Every other native call records its write in the ledger.
+// no write pending; else it queues (the vanilla path). Every other native run inline records its write in the ledger.
 bool Check(uintptr_t fn, uintptr_t stack) {
     const bool r = reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98))(fn);
-    if (!g_ready || g_stopped) return r;
+    if (!g_ready || g_stopped || !r) return r;
     // ScriptFunction::CanBeCalledFromTasklets 014796D0 (mov al,1): a script function, whose natives are checked
     // one by one.
-    if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) == g_exe + 0x14796D0) return r;
+    if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) == g_exe + 0x14796D0) return true;
     const uint8_t kind = KindOf(fn);
-    if (kind == kPureKind) return r;
-    const bool inSection = g_inSection;
-    if (kind == kOther) return Ledger(stack, r ? g_epoch + !inSection : kPending), r;
-    if (!r) return kind == kWrite && Ledger(stack, kPending), false;  // WritersAB's off arm
-    if (!inSection) return kind == kWrite && Ledger(stack, kPending), false;
+    if (kind == kPureKind) return true;
+    if (kind == kOther) return Ledger(stack, g_epoch + !g_inSection), true;
+    if (!g_inSection) return false;
     if (const int v = UpdateBeside()) {
         if (v == 1) InterlockedIncrement64(&g_frozen);
         else InterlockedIncrement64(&g_overlap), Stop("overlap: the VM update ran beside a tasklet call");
-        return kind == kWrite && Ledger(stack, kPending), false;
+        return false;
     }
     if (kind == kNeutral) return true;
-    if (Ledger(stack, kind == kWrite ? g_epoch : 0)) {
-        InterlockedIncrement64(&g_ordered);
-        return kind == kWrite && Ledger(stack, kPending), false;
-    }
+    if (Ledger(stack, kind == kWrite ? g_epoch : 0)) return InterlockedIncrement64(&g_ordered), false;
     return true;
 }
 
@@ -801,7 +805,7 @@ bool GuardKeywordData() {
 // --- the mark recorder; WritersAB (measuring): the new marks flipped in one launch -----------------------------------
 // While Install marks, a stub at 01446280's call of the IFunction's slot +0xA0 (01446483, call [rax+0xA0]; a call site
 // only slot 25 uses, and it also sees SKSE's natives, whose own slot +0xA0 never reaches the game's 0143DBF0) records
-// each IFunction marked: all go to g_marked (the overlap check), and with WritersAB kWriters, kGuarded, kRegister from
+// each IFunction marked: all go to g_kinds (the check), and with WritersAB kWriters, kGuarded, kRegister from
 // kRegisterAB and kFunctors also to g_abFns. Then the game's
 // bytes return and a thread stores those functions' callable byte +0x41 (read at 0144E990) every s seconds, logging
 // writers=<0|1> qpc= time=. A store races one call's choice between inline and queued, both safe; slot 25 is never
@@ -870,12 +874,12 @@ void Install() {
     // Marks only with the recorder (Capture) and the overlap check (InstallCheck) in place.
     // Marks also need the section flag (RoundsJob in the job slot, swapped at load).
     const bool job = Read<uintptr_t>(g_exe + 0x2011A90) == reinterpret_cast<uintptr_t>(&RoundsJob);
-    const bool asked = !pt && on("FastMode", 1), recorder = asked && job && Capture(true),
+    const bool asked = !pt && on("FastMode", 1), recorder = asked && job && g_sliceHooked && Capture(true),
                fast = recorder && InstallCheck();
     if (recorder && !fast) Capture(false);
     if (asked && !fast)
-        Line("FastMode: off, no VM update job, mark recorder or overlap check (02011A90, 01446483 or 0144E988/0144E990 "
-             "is not the game's, or no stub page)");
+        Line("FastMode: off, no VM update job, slice hook, mark recorder or overlap check (02011A90, 0144F7AE, 01446483 "
+             "or 0144E988/0144E990 is not the game's, or no stub page)");
     const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
                actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
                functors = fast && on("TaskletFunctors", 1), writers = fast && on("TaskletWriters", 1),
@@ -901,10 +905,6 @@ void Install() {
             reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], callable || kind == kPureKind);
             if (callable || !g_setFn || kind == kOther) continue;  // kOther: kSerial, unmarked for good
             AddKind(g_setFn, kind);
-            if (kind != kPureKind && g_markedCount < static_cast<LONG>(std::size(g_marked))) {
-                g_marked[g_markedCount] = g_setFn;
-                InterlockedIncrement(&g_markedCount);
-            }
             if (ab && i >= abFrom && g_abCount < static_cast<int>(std::size(g_abFns))) g_abFns[g_abCount++] = g_setFn;
         }
         if (callable) g_marks += static_cast<int>(std::size(table));
@@ -968,13 +968,6 @@ void OnMessage(Message* m) {
         g_dataLoaded = true;
         Install();
     }
-    if (m && m->type == 2) {  // kPreLoadGame: the stacks the ledger knows are about to go
-        AcquireSRWLockExclusive(&g_ledgerLock);
-        memset(g_ledger, 0, sizeof g_ledger);
-        g_afterLoad = 2, g_loadFrames = 0;
-        ReleaseSRWLockExclusive(&g_ledgerLock);
-    }
-    if (m && m->type == 3) InterlockedCompareExchange(&g_afterLoad, 1, 2);  // kPostLoadGame
 }
 }  // namespace
 
@@ -1034,6 +1027,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     g_job = reinterpret_cast<Job>(g_exe + 0x6D2CD0);
     if (*slot != g_exe + 0x6D2CD0) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
     else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
+    if (!(g_sliceHooked = HookSliceCall())) Line("0144F7AE is not the message slice's call: FastMode off");
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {

@@ -48,8 +48,7 @@ ErrorRepeatCap defaults to 10, ExtraRounds to 1, DumpStackCap to 500, and one si
 - Every function above runs at once only during the engine's script update, never in the two later passes where the
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
   something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
-  the unmodded game, so a script always sees its own changes. Just after a save loads, every function waits until no
-  call is left queued from the save.
+  the unmodded game, so a script always sees its own changes.
 - `FastMode`: Papyrus Improvements NG's own fast mode, the switch over every `Tasklet*` switch and ExtraRounds (each
   keeps its own setting). FastMode=0 leaves every function on the game's route; Rollover, NoStackDumps and the error
   switches stay.
