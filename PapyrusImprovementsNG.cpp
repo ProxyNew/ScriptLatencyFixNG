@@ -120,7 +120,8 @@ constexpr size_t kRegisterAB = 2;
 constexpr const char* kLatent[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenuMode"}, {"Utility", "WaitGameTime"},
                                       {"Form", "RegisterForSingleUpdateGameTime"},
                                       {"ActiveMagicEffect", "RegisterForSingleUpdateGameTime"}};
-// The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data. SKSE's UI.OpenCustomMenu
+// Natives kept queued whatever their registration. The only inline writers of what kActorReads reads, unmarked first,
+// so no tasklet writes that data; SKSE's UI.OpenCustomMenu
 // and CloseCustomMenu post to the UI message queue's unlocked pool (UIMessageQueue::AddMessage 001AF260, count +0x378)
 // from tasklets, as the UI rows under PIN's lock (kLockWrites) now do: queued, they post only in the message slice.
 constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"},
@@ -286,7 +287,7 @@ constexpr const char* kLedgerWrites[][2] = {{"EffectShader", "Stop"}, {"Game", "
 // state +0xCC; readers: the crime gold map. Not FormList's and the leveled lists' writers: SKSE's FormList.ToArray
 // and leveled-list getters run on tasklets and walk the arrays those grow and free. Batch 2c: the natives that post to
 // the UI message queue, whose slot pool AddMessage (001AF260) fills without a lock; the main thread posts none during
-// the section, and the other game posters stay queued (Debug.Notification, AdvanceSkill, ServeTime, the S rows).
+// the section, and every other game poster stays queued (Debug.Notification, Message.Show, the quest objective rows).
 constexpr const char* kLockWrites[][2] = {
     {"Actor", "AllowBleedoutDialogue"}, {"Actor", "EndDeferredKill"}, {"Actor", "SetAttackActorOnSight"},
     {"Actor", "SetBribed"}, {"Actor", "SetExpressionOverride"}, {"Actor", "SetGhost"}, {"Actor", "SetIntimidated"},
