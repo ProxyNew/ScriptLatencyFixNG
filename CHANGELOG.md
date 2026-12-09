@@ -6,7 +6,11 @@ Defaults as measured together in one build (proof jobs 1078, 1079, 1082, 1083, 1
 switch on except TaskletFunctors, ExtraRounds 1, Rollover on, NoStackDumps on, ErrorSkipFormat on, ErrorRepeatCap 10,
 OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
 
-- 0.6.0. TaskletFunctors on by default (MoveTo, SetPosition, SetAngle, RemoveItem, MoveToMyEditorLocation): on
+- 0.6.0. SharedReads off by default: a shared read may see an object's own script between two of its own calls
+  (Health -10, then +10 on Self), a state Papyrus keeps from other scripts. The overlap check moves out of SharedReads
+  to every PIN-marked tasklet call: if the script update is ever seen beside a tasklet, every PIN mark turns off for the
+  session. FastMode needs the mark recorder at 01446483, which lists what to turn off.
+- TaskletFunctors on by default (MoveTo, SetPosition, SetAngle, RemoveItem, MoveToMyEditorLocation): on
   and off every 45 s in one launch, the moved calls' queue wait fell to almost none with frame p95 unchanged, no new
   error, and a save written and its steps run after it (pvm-08a real load order, pvm-08b heavy load at HvLoad 30;
   RemoveItem's queue wait 324 ms a second to 0).
