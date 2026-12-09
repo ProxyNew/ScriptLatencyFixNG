@@ -677,11 +677,9 @@ void Stop(const char* why) {
 // queue 006595D0, functors, the story teller, the player's teleport request), which the main thread applies after
 // the section; in vanilla the script's next call waits for the next frame's message slice and sees it. So once a
 // stack runs a native that may write (any native but PIN's reads, waits and registrations and kPure) it is marked
-// until the posted work is applied, and its PIN-marked reads and writes queue meanwhile, as in vanilla:
-//  - run inline in the section: this epoch (Job_Post_process applies it before the next section);
-//  - inline outside the section (lists 4 and 6, partly after Job_Post_process's drain): through the next epoch;
-//  - queued: when the message slice runs it (SliceCall), the epoch it runs in, whichever way it was queued (the
-//    object's lock held, the callable test, a save's restored stacks re-queued by the loader 01452780).
+// until the posted work is applied, and its PIN-marked reads and writes queue meanwhile, as in vanilla. NativeCall
+// marks it when the native runs, whichever way it got there (inline, queued for the object's lock or the callable
+// test, suspended in the slice, a loaded save's re-queued stack).
 // Entries are keyed by Stack* (rbx at 0144E988); a slot whose mark expired is free. A reused Stack* meets at most an
 // old mark: one extra queued call. Reads of another script's pending write stay one frame early, as an order vanilla
 // also gives two scripts.
@@ -709,35 +707,44 @@ bool Ledger(uintptr_t stack, LONG until) {
     return marked;
 }
 
-// The message slice's call of a queued native (ProcessMessageQueue 0144F620 at 0144F7AE, AttemptFunctionCall with
-// param_4 0): the call runs now, on this thread, so its stack is marked for this epoch (next, outside the section).
-using Attempt = int (*)(uintptr_t, uintptr_t, void*, uint8_t);
-int SliceCall(uintptr_t vm, uintptr_t stack, void* obj, uint8_t tasklet) {
-    if (g_ready && stack) Ledger(stack, g_epoch + !g_inSection);
-    return reinterpret_cast<Attempt>(g_exe + 0x144E370)(vm, stack, obj, tasklet);
+// AttemptFunctionCall's call of the function itself (0144EAF6, call [rax+0x78], IFunction::Call), on every path a
+// native runs: inline on a tasklet, the message slice, and a call the slice suspended and the resume share runs later
+// (0144F8A0). A native that may write marks its stack: inline in the section for this epoch (Job_Post_process applies
+// it before the next), anywhere else through the next epoch.
+using Call = int (*)(uintptr_t, uintptr_t*, void*, void*, uint8_t);
+int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t tasklet) {
+    if (g_ready && Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) != g_exe + 0x14796D0) {  // not a script function
+        const uint8_t kind = KindOf(fn);
+        if (kind == kOther || kind == kWrite) Ledger(*stack, g_epoch + !g_inSection);
+    }
+    return reinterpret_cast<Call>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x78))(fn, stack, logger, vm, tasklet);
 }
-// Patched at plugin load, before any script runs (the rel32 spans two qwords): the call's target becomes a stub.
-bool HookSliceCall() {
-    uint8_t* c = reinterpret_cast<uint8_t*>(g_exe + 0x144F7AE);
-    int32_t rel;
-    memcpy(&rel, c + 1, 4);
+// 0144EAF2 lea rdx,[rbp-0x80] (the stack's smart pointer) and 0144EAF6 call [rax+0x78] become a call to a stub that
+// repeats the lea and jumps to NativeCall (the fifth argument stays at [rsp+0x28]); two nops pad to 0144EAF9.
+// Patched at plugin load, before any script runs (the 7 bytes span two qwords).
+bool HookNativeCall() {
+    static const uint8_t game[7] = {0x48, 0x8D, 0x55, 0x80, 0xFF, 0x50, 0x78};
+    uint8_t* c = reinterpret_cast<uint8_t*>(g_exe + 0x144EAF2);
     uint8_t* stub;
-    if (c[0] != 0xE8 || c + 5 + rel != reinterpret_cast<uint8_t*>(g_exe + 0x144E370) || !(stub = Stub())) return false;
-    AbsJump(stub, reinterpret_cast<uintptr_t>(&SliceCall));
-    rel = static_cast<int32_t>(stub - (c + 5));
+    if (memcmp(c, game, 7) || !(stub = Stub())) return false;
+    memcpy(stub, game, 4);
+    AbsJump(stub + 4, reinterpret_cast<uintptr_t>(&NativeCall));
+    uint8_t p[7] = {0xE8, 0, 0, 0, 0, 0x90, 0x90};
+    const int32_t rel = static_cast<int32_t>(stub - (c + 5));
+    memcpy(p + 1, &rel, 4);
     DWORD old;
-    VirtualProtect(c, 5, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(c + 1, &rel, 4);
-    VirtualProtect(c, 5, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), c, 5);
+    VirtualProtect(c, 7, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(c, p, 7);
+    VirtualProtect(c, 7, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), c, 7);
     return true;
 }
-bool g_sliceHooked = false;
+bool g_callHooked = false;
 
 // At the tasklet call's callable test 0144E990 (IFunction slot 0x98, CanBeCalledFromTasklets), for every native or
 // script function a tasklet calls. A PIN-marked native runs inline only in the section, while the update does not
 // hold vm+0x9384 on another thread (an overlap also turns every PIN mark off for the session), and while its stack has
-// no write pending; else it queues (the vanilla path). Every other native run inline records its write in the ledger.
+// no write pending; else it queues (the vanilla path). NativeCall records the writes.
 bool Check(uintptr_t fn, uintptr_t stack) {
     const bool r = reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98))(fn);
     if (!g_ready || g_stopped || !r) return r;
@@ -746,7 +753,7 @@ bool Check(uintptr_t fn, uintptr_t stack) {
     if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) == g_exe + 0x14796D0) return true;
     const uint8_t kind = KindOf(fn);
     if (kind == kPureKind) return true;
-    if (kind == kOther) return Ledger(stack, g_epoch + !g_inSection), true;
+    if (kind == kOther) return true;
     if (!g_inSection) return false;
     if (const int v = UpdateBeside()) {
         if (v == 1) InterlockedIncrement64(&g_frozen);
@@ -754,7 +761,7 @@ bool Check(uintptr_t fn, uintptr_t stack) {
         return false;
     }
     if (kind == kNeutral) return true;
-    if (Ledger(stack, kind == kWrite ? g_epoch : 0)) return InterlockedIncrement64(&g_ordered), false;
+    if (Ledger(stack, 0)) return InterlockedIncrement64(&g_ordered), false;
     return true;
 }
 
@@ -874,11 +881,11 @@ void Install() {
     // Marks only with the recorder (Capture) and the overlap check (InstallCheck) in place.
     // Marks also need the section flag (RoundsJob in the job slot, swapped at load).
     const bool job = Read<uintptr_t>(g_exe + 0x2011A90) == reinterpret_cast<uintptr_t>(&RoundsJob);
-    const bool asked = !pt && on("FastMode", 1), recorder = asked && job && g_sliceHooked && Capture(true),
+    const bool asked = !pt && on("FastMode", 1), recorder = asked && job && g_callHooked && Capture(true),
                fast = recorder && InstallCheck();
     if (recorder && !fast) Capture(false);
     if (asked && !fast)
-        Line("FastMode: off, no VM update job, slice hook, mark recorder or overlap check (02011A90, 0144F7AE, 01446483 "
+        Line("FastMode: off, no VM update job, call hook, mark recorder or overlap check (02011A90, 0144EAF2, 01446483 "
              "or 0144E988/0144E990 is not the game's, or no stub page)");
     const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
                actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
@@ -1027,7 +1034,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     g_job = reinterpret_cast<Job>(g_exe + 0x6D2CD0);
     if (*slot != g_exe + 0x6D2CD0) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
     else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
-    if (!(g_sliceHooked = HookSliceCall())) Line("0144F7AE is not the message slice's call: FastMode off");
+    if (!(g_callHooked = HookNativeCall())) Line("0144EAF2 is not AttemptFunctionCall's native call: FastMode off");
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {
