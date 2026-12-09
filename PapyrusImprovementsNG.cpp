@@ -38,6 +38,10 @@ volatile double g_dumpMsMax = 0;                                                
 volatile LONG64 g_overlap = 0, g_frozen = 0;  // the overlap check: overlaps seen (the first stops PIN's marks), and
 // PIN-marked calls queued while a save froze the VM
 volatile LONG64 g_guarded = 0;  // guarded reads queued for their arguments (ArgsOk)
+// Batch 2d: an argument test at the callable test (TestOk); a refusal queues the call (counted by test).
+enum Test : uint8_t { tNone, tQueue, tQueueSelf, tSelf, tArg0, tArg0OrNone, tNotPlayer, tCombat, t3D, tTrue0, tNpc0,
+                      tFaction0, tAvSet, tAlpha, tOutfit, tShader, tSky, tCellOwner, kTests };
+volatile LONG64 g_refused[kTests] = {};
 volatile LONG64 g_ordered = 0;  // PIN-marked calls the order ledger queued (their stack had a write pending)
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
@@ -75,6 +79,10 @@ DWORD WINAPI CountsLoop(void*) {
              g_rollCalls, g_rollTicks * g_msPerTick * 1000,
              g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
              g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen, g_ordered, g_guarded);
+        char b[512];
+        int at = 0;
+        for (int t = 1; t < kTests; ++t) at += sprintf_s(b + at, sizeof b - at, " %lld", g_refused[t]);
+        Line("2d refused (by test, TestOk order):%s", b);
     }
 }
 
@@ -124,8 +132,10 @@ constexpr const char* kLatent[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenu
 // so no tasklet writes that data; SKSE's UI.OpenCustomMenu
 // and CloseCustomMenu post to the UI message queue's unlocked pool (UIMessageQueue::AddMessage 001AF260, count +0x378)
 // from tasklets, as the UI rows under PIN's lock (kLockWrites) now do: queued, they post only in the message slice.
+// SKSE's Form.SetPlayerKnows changes a form's flags +0x10 without a lock, as k2d's Delete, IgnoreFriendlyHits,
+// SetDestroyed and PlayGamebryoAnimation do under PIN's lock.
 constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"},
-                                      {"UI", "OpenCustomMenu"}, {"UI", "CloseCustomMenu"}};
+                                      {"UI", "OpenCustomMenu"}, {"UI", "CloseCustomMenu"}, {"Form", "SetPlayerKnows"}};
 // GetActorValue, GetActorValuePercentage and GetActorValueMax are guarded reads (kAvReads).
 constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"},
                                           {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
@@ -184,7 +194,7 @@ constexpr const char* kCheapReads[][2] = {{"Location", "IsChild"}, {"Weather", "
 constexpr const char* kParity[][2] = {{"Cell", "IsAttached"}, {"ObjectReference", "GetBaseObject"},
                                       {"FormList", "GetSize"}, {"FormList", "HasForm"}, {"Actor", "IsEquipped"},
                                       {"Actor", "GetEquippedWeapon"},
-                                      {"Actor", "HasMagicEffectWithKeyword"}, {"Game", "FindClosestActor"},
+                                      {"Game", "FindClosestActor"},
                                       {"Game", "FindClosestReferenceOfAnyTypeInList"},
                                       {"Game", "FindRandomReferenceOfAnyTypeInList"}};
 // Not Game.GetGameSettingString: SKSE's Game.SetGameSettingString runs on tasklets and frees the old string.
@@ -731,17 +741,40 @@ volatile bool g_ready = false;  // the kinds below are recorded
 // kNeutral: registrations and waits; kAvCur..kDistance: guarded reads (reads for the ledger, ArgsOk at the check)
 enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind, kAvCur, kAvMax, kAvPct, kDistance };
 enum Guard : uint8_t { kPX = 1, kPS = 2 };  // PIN's lock around the call: exclusive, shared
-struct KindSlot { uintptr_t fn; uint8_t kind, guard; };
+struct KindSlot { uintptr_t fn; uint8_t kind, guard, test; };
+// Batch 2d rows (PLAN-2d.md): each with its argument test and, where it shares data with another moved row, PIN's lock.
+// Marked with kLockWrites (TaskletAudited and TaskletActorReads). Not moved: SetSubGraphFloatVariable and
+// SetAnimationVariableInt (their graph-variable write AB32B0 was seen once on a loader thread, caller unknown),
+// ProcessTrapHit (other callers of its hit path not enumerated), ForceFirstPerson (PapyrusUtil switches the camera's
+// state on tasklets), AddPerk and StartCannibal (the test passes only where the native does nothing).
+struct Row2d { const char* script; const char* name; uint8_t kind, guard, test; };
+constexpr Row2d k2d[] = {
+    {"Actor", "ClearExtraArrows", kWrite, 0, tQueue}, {"Game", "ClearTempEffects", kWrite, 0, tQueue},
+    {"Weapon", "Fire", kWrite, 0, tQueue}, {"ObjectReference", "Delete", kWrite, kPX, tQueueSelf},
+    {"ObjectReference", "PlayTerrainEffect", kWrite, 0, tQueueSelf},
+    {"ObjectReference", "CreateDetectionEvent", kWrite, kPX, tSelf},
+    {"ObjectReference", "IgnoreFriendlyHits", kWrite, kPX, tSelf},
+    {"ObjectReference", "PlayGamebryoAnimation", kWrite, kPX, tSelf}, {"ObjectReference", "SetDestroyed", kWrite, kPX, tSelf},
+    {"ObjectReference", "SetNoFavorAllowed", kWrite, kPX, tNone}, {"Game", "FastTravel", kWrite, kPX, tArg0},
+    {"Game", "ShakeCamera", kWrite, kPX, tArg0OrNone}, {"Actor", "HasLOS", kRead, kPX, tNotPlayer},
+    {"Actor", "StopCombat", kWrite, kPX, tCombat}, {"Actor", "ClearExpressionOverride", kWrite, 0, t3D},
+    {"Actor", "SendLycanthropyStateChanged", kWrite, 0, t3D}, {"Actor", "SendVampirismStateChanged", kWrite, 0, t3D},
+    {"Actor", "HasMagicEffectWithKeyword", kRead, 0, t3D}, {"Actor", "EnableAI", kWrite, 0, tTrue0},
+    {"Actor", "SetNoBleedoutRecovery", kWrite, kPX, tTrue0}, {"ObjectReference", "SetActorOwner", kWrite, 0, tNpc0},
+    {"ObjectReference", "SetFactionOwner", kWrite, 0, tFaction0}, {"Actor", "SetActorValue", kWrite, 0, tAvSet},
+    {"Actor", "SetAlpha", kWrite, 0, tAlpha}, {"ActorBase", "SetOutfit", kWrite, 0, tOutfit},
+    {"EffectShader", "Play", kWrite, 0, tShader}, {"Weather", "SetActive", kWrite, kPX, tSky},
+    {"Cell", "GetFactionOwner", kRead, 0, tCellOwner}};
 KindSlot g_kinds[512];  // open addressing; about 100 used, written only before g_ready
 size_t KindHash(uintptr_t fn) { return (fn >> 4) * 0x9E3779B97F4A7C15ull >> 55; }
-void AddKind(uintptr_t fn, uint8_t k, uint8_t g) {
+void AddKind(uintptr_t fn, uint8_t k, uint8_t g, uint8_t t) {
     for (size_t i = KindHash(fn);; i = (i + 1) & 511)
-        if (!g_kinds[i].fn || g_kinds[i].fn == fn) return void(g_kinds[i] = {fn, k, g});
+        if (!g_kinds[i].fn || g_kinds[i].fn == fn) return void(g_kinds[i] = {fn, k, g, t});
 }
 KindSlot KindOf(uintptr_t fn) {
     for (size_t i = KindHash(fn); g_kinds[i].fn; i = (i + 1) & 511)
         if (g_kinds[i].fn == fn) return g_kinds[i];
-    return {fn, kOther, 0};
+    return {fn, kOther, 0, 0};
 }
 // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices, which run only while the
 // VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1), the two tests IsCompletelyFrozen 01444A20 also
@@ -859,6 +892,29 @@ uintptr_t VarObject(uintptr_t var) {
     const uintptr_t t = Read<uintptr_t>(var);
     return t >= 16 && !(t & 1) ? Read<uintptr_t>(var + 8) : 0;
 }
+// Arg 0 names an actor value of an actor self (not DamageResist 0x1F or InventoryWeight 0x27): the value, else -1.
+int AvArg(uintptr_t args, uintptr_t self) {
+    const char* name = Read<uintptr_t>(args) == 2 ? Read<const char*>(args + 8) : nullptr;  // a string Variable
+    if (!name || !self || Read<uint8_t>(self + 0x1A) != 0x3E) return -1;
+    const int av = reinterpret_cast<int (*)(const char*)>(g_exe + 0x43BEA0)(name);  // LookupActorValueByName, 0xA4: none
+    return av < 0 || av >= 0xA4 || av == 0x1F || av == 0x27 ? -1 : av;
+}
+uint32_t AvFlags(int av) { return Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(g_exe + 0x20F6310) + 8 + av * 8) + 0x60); }
+// The actor's cache entries for av are clean or absent, so the getters store nothing.
+bool AvClean(uintptr_t self, int av, uint8_t kind) {
+    const uintptr_t process = Read<uintptr_t>(self + 0xB8 + 0x40);  // the actor's ActorValueOwner +0x40, as 006B2230
+    const uintptr_t caches = process ? Read<uintptr_t>(process + 0x50) : 0;
+    if (!caches) return true;  // no caches: the getters compute and store nothing
+    const uint32_t flags = AvFlags(av);
+    const auto stale = [&](int bit, uintptr_t index, uintptr_t at) {  // index table, entry array at caches+at
+        if (!(flags >> bit & 1)) return false;
+        const int32_t i = Read<int32_t>(g_exe + index + av * 4);
+        const uintptr_t entries = Read<uintptr_t>(caches + at);
+        return i < 0 || !entries || Read<uint8_t>(entries + static_cast<uintptr_t>(i) * 8 + 4) != 0;
+    };
+    return !(kind != kAvMax && stale(18, 0x319B0E0, 0x30)) && !(kind != kAvCur && stale(19, 0x319B370, 0x48));
+}
+
 // The guarded reads' arguments, from AttemptFunctionCall's frame at the callable test (rbp as set at 0144E380): the
 // self object at rbp-0xC0, the argument array (Variables of 0x10 bytes) at rbp-0x60 with its count at rbp-0x50, as
 // 01461D00 reads them next. Anything not positively identified queues.
@@ -868,21 +924,52 @@ bool ArgsOk(uint8_t kind, uintptr_t rbp) {
     const uintptr_t self = ObjectForm(Read<uintptr_t>(rbp - 0xC0));
     const auto plain = [](uintptr_t f) { return f && (Read<uint8_t>(f + 0x1A) == 0x3D || Read<uint8_t>(f + 0x1A) == 0x3E); };
     if (kind == kDistance) return plain(self) && plain(ObjectForm(VarObject(args)));
-    const char* name = Read<uintptr_t>(args) == 2 ? Read<const char*>(args + 8) : nullptr;  // a string Variable
-    if (!name || !self || Read<uint8_t>(self + 0x1A) != 0x3E) return false;
-    const int av = reinterpret_cast<int (*)(const char*)>(g_exe + 0x43BEA0)(name);  // LookupActorValueByName, 0xA4: none
-    if (av < 0 || av >= 0xA4 || av == 0x1F || av == 0x27) return false;
-    const uintptr_t process = Read<uintptr_t>(self + 0xB8 + 0x40);  // the actor's ActorValueOwner +0x40, as 006B2230
-    const uintptr_t caches = process ? Read<uintptr_t>(process + 0x50) : 0;
-    if (!caches) return true;  // no caches: the getters compute and store nothing
-    const uint32_t flags = Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(g_exe + 0x20F6310) + 8 + av * 8) + 0x60);
-    const auto stale = [&](int bit, uintptr_t index, uintptr_t at) {  // index table, entry array at caches+at
-        if (!(flags >> bit & 1)) return false;
-        const int32_t i = Read<int32_t>(g_exe + index + av * 4);
-        const uintptr_t entries = Read<uintptr_t>(caches + at);
-        return i < 0 || !entries || Read<uint8_t>(entries + static_cast<uintptr_t>(i) * 8 + 4) != 0;
-    };
-    return !(kind != kAvMax && stale(18, 0x319B0E0, 0x30)) && !(kind != kAvCur && stale(19, 0x319B370, 0x48));
+    const int av = AvArg(args, self);
+    return av >= 0 && AvClean(self, av, kind);
+}
+// Batch 2d's tests (PLAN-2d.md cites each): ShouldUseTaskQueue 006D1EE0 (reads a mode, its own TLS and a mask; a tasklet
+// may call it), a plain reference (as kDistance), Is3DLoaded's own test (00A2D550: Get3D, vfunc +0x380, non-null), the
+// player's form ID 0x14, a bool Variable (type 5, value qword at +8, 009F8180), the owner types NPC_ 0x2B and FACT 0x0B.
+bool TestOk(uint8_t t, uintptr_t rbp) {
+    const auto queues = [] { return reinterpret_cast<bool (*)()>(g_exe + 0x6D1EE0)(); };
+    if (t == tQueue) return queues();
+    const uintptr_t args = Read<uintptr_t>(rbp - 0x60);
+    const uint32_t n = args ? Read<uint32_t>(rbp - 0x50) : 0;
+    const uintptr_t self = ObjectForm(Read<uintptr_t>(rbp - 0xC0));
+    const auto type = [](uintptr_t f) { return f ? Read<uint8_t>(f + 0x1A) : uint8_t(0); };
+    const auto plain = [&](uintptr_t f) { return type(f) == 0x3D || type(f) == 0x3E; };
+    const uintptr_t vt0 = n ? Read<uintptr_t>(args) : 1;  // arg 0's raw type; 1: no argument
+    const uintptr_t arg0 = n ? ObjectForm(VarObject(args)) : 0;
+    const bool actor = type(self) == 0x3E, npc = actor && Read<uint32_t>(self + 0x14) != 0x14;
+    switch (t) {
+    case tQueueSelf: return plain(self) && queues();
+    case tSelf: return plain(self);
+    case tArg0: return plain(arg0);
+    case tArg0OrNone: return vt0 >= 16 && !(vt0 & 1) && (!Read<uintptr_t>(args + 8) || plain(arg0));  // None: the player
+    case tNotPlayer: return npc;
+    case tCombat: return npc && Read<uintptr_t>(self + 0x160);  // StopCombat's own test (009EB256)
+    case t3D: return actor && reinterpret_cast<uintptr_t (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(self) + 0x380))(self);
+    case tTrue0: return vt0 == 5 && Read<uint64_t>(args + 8) != 0;
+    case tNpc0: return type(arg0) == 0x2B;
+    case tFaction0: return type(arg0) == 0x0B;
+    case tAvSet: {  // no cache flag (bits 18, 19) and no update callback 0319A460[av]
+        const int av = n == 2 ? AvArg(args, self) : -1;
+        return av >= 0 && !(AvFlags(av) >> 18 & 3) && !Read<uintptr_t>(g_exe + 0x319A460 + av * 8);
+    }
+    case tAlpha:  // no refraction extra (0015EBB0 on the list at +0x70), Invisibility 0x36's cache entry clean
+        return actor && !reinterpret_cast<uintptr_t (*)(uintptr_t)>(g_exe + 0x15EBB0)(self + 0x70) && AvClean(self, 0x36, kAvCur);
+    case tOutfit: return type(self) == 0x2B && Read<uint32_t>(self + 0x14) >> 24 != 0xFF;  // not a temporary form
+    case tShader: return type(self) == 0x55 && !Read<uintptr_t>(self + 0x160);  // no ambient sound (005CFB40)
+    case tSky: {  // the Sky exists and has a current weather (+0x48), so SetWeather does not force one (0040E0C0)
+        const uintptr_t sky = Read<uintptr_t>(g_exe + 0x31390E0);
+        return sky && Read<uintptr_t>(sky + 0x48);
+    }
+    case tCellOwner: {  // loadedData +0x130 with its encounter zone +0x160 set (it only goes from null to set)
+        const uintptr_t ld = type(self) == 0x3C ? Read<uintptr_t>(self + 0x130) : 0;
+        return ld && Read<uintptr_t>(ld + 0x160);
+    }
+    }
+    return false;
 }
 
 // At the tasklet call's callable test 0144E990 (IFunction slot 0x98, CanBeCalledFromTasklets), for every native or
@@ -895,7 +982,8 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     // ScriptFunction::CanBeCalledFromTasklets 014796D0 (mov al,1): a script function, whose natives are checked
     // one by one.
     if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) == g_exe + 0x14796D0) return true;
-    const uint8_t kind = KindOf(fn).kind;
+    const KindSlot slot = KindOf(fn);
+    const uint8_t kind = slot.kind;
     if (kind == kPureKind) return true;
     if (kind == kOther) return true;
     if (!g_inSection) return false;
@@ -906,6 +994,7 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     }
     if (kind == kNeutral) return true;
     if (Ledger(stack, 0)) return InterlockedIncrement64(&g_ordered), false;
+    if (slot.test && !TestOk(slot.test, rbp)) return InterlockedIncrement64(&g_refused[slot.test]), false;
     if (kind >= kAvCur && !ArgsOk(kind, rbp)) return InterlockedIncrement64(&g_guarded), false;
     return true;
 }
@@ -1028,13 +1117,14 @@ void Install() {
     // Two passes: the first records each row's function and kind with the row marked false (queued, the safe state;
     // kPure rows stay true), so the check knows every kind before the second pass marks a row callable.
     // abFrom: the rows WritersAB flips; guard: PIN's lock around the call (kPX, kPS)
-    const auto mark = [&](const auto& table, uint8_t kind, bool callable, size_t abFrom = SIZE_MAX, uint8_t guard = 0) {
+    const auto mark = [&](const auto& table, uint8_t kind, bool callable, size_t abFrom = SIZE_MAX, uint8_t guard = 0,
+                          uint8_t test = 0) {
         for (size_t i = 0; i < std::size(table); ++i) {
             g_setFn = 0;
             reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], callable || kind == kPureKind);
             if (!callable && !g_setFn) Line("mark: %s.%s not found", table[i][0], table[i][1]);
             if (callable || !g_setFn || kind == kOther) continue;  // kOther: kSerial, unmarked for good
-            AddKind(g_setFn, kind, guard);
+            AddKind(g_setFn, kind, guard, test);
             if (ab && i >= abFrom && g_abCount < static_cast<int>(std::size(g_abFns))) g_abFns[g_abCount++] = g_setFn;
         }
         if (callable) g_marks += static_cast<int>(std::size(table));
@@ -1058,6 +1148,11 @@ void Install() {
                 mark(kLedgerReads, kRead, callable), mark(kLedgerWrites, kWrite, callable);
         if (audited && actorReads)
             mark(kLockWrites, kWrite, callable, SIZE_MAX, kPX), mark(kLockReads, kRead, callable, SIZE_MAX, kPS);
+        if (audited && actorReads)
+            for (const Row2d& r : k2d) {
+                const char* row[1][2] = {{r.script, r.name}};
+                mark(row, r.kind, callable, SIZE_MAX, r.guard, r.test);
+            }
     };
     each(false);
     g_ready = true;

@@ -26,6 +26,9 @@
   under PIN's lock taken around every call of the native (writers exclusive, readers shared). Location's
   keyword-data lock is now that lock, so the 00294F80 jump patch is gone. SKSE's UI.OpenCustomMenu and
   CloseCustomMenu wait a slice: they post to the UI message queue the moved menu natives post to.
+- TaskletAudited with TaskletActorReads: 28 rows run at once only when their arguments pass a test (refusals logged
+  per test once a minute as "2d refused"), else they queue. HasMagicEffectWithKeyword moves here from TaskletParity
+  and queues while the actor's 3D is unloaded. SKSE's Form.SetPlayerKnows waits a slice.
 - The VM update job is always swapped; FastMode needs it.
 
 Defaults: FastMode on, every Tasklet* switch on (TaskletFunctors since pvm-08a and pvm-08b), Rollover on, NoStackDumps on, ErrorSkipFormat on, ErrorRepeatCap 10,
