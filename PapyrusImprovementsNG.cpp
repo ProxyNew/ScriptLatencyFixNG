@@ -37,10 +37,11 @@ volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              /
 volatile double g_dumpMsMax = 0;                                                 // written by the dumping thread only
 volatile LONG64 g_overlap = 0, g_frozen = 0;  // the overlap check: overlaps seen (the first stops PIN's marks), and
 // PIN-marked calls queued while a save froze the VM
-volatile LONG64 g_guarded = 0;  // guarded reads queued for their arguments (ArgsOk)
-// Batch 2d: an argument test at the callable test (TestOk); a refusal queues the call (counted by test).
+// An argument test at the callable test (TestOk): the guarded reads' (tAvCur..tDistance) and batch 2d's; a refusal
+// queues the call (counted by test).
 enum Test : uint8_t { tNone, tQueue, tQueueSelf, tSelf, tArg0, tArg0OrNone, tNotPlayer, tCombat, t3D, tTrue0, tNpc0,
-                      tFaction0, tAvSet, tAlpha, tOutfit, tShader, tSky, tCellOwner, kTests };
+                      tFaction0, tAvSet, tAlpha, tOutfit, tShader, tSky, tCellOwner, tAvCur, tAvMax, tAvPct, tDistance,
+                      kTests };
 volatile LONG64 g_refused[kTests] = {};
 volatile LONG64 g_ordered = 0;  // PIN-marked calls the order ledger queued (their stack had a write pending)
 
@@ -78,7 +79,8 @@ DWORD WINAPI CountsLoop(void*) {
              "overlap=%lld frozen=%lld ordered=%lld guarded=%lld",
              g_rollCalls, g_rollTicks * g_msPerTick * 1000,
              g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
-             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen, g_ordered, g_guarded);
+             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen, g_ordered,
+             g_refused[tAvCur] + g_refused[tAvMax] + g_refused[tAvPct] + g_refused[tDistance]);
         char b[512];
         int at = 0;
         for (int t = 1; t < kTests; ++t) at += sprintf_s(b + at, sizeof b - at, " %lld", g_refused[t]);
@@ -321,7 +323,7 @@ constexpr const char* kLockReads[][2] = {{"Actor", "IsBribed"}, {"Actor", "IsInt
 // Natives the game itself marks callable that change no game state, so calling one leaves no write pending for the
 // order ledger (below). The game's other marks (AddItem, Enable, Disable, Spell.Cast, GlobalVariable.SetValue, alias
 // and registration writers) count as writes, as does every native not listed here or in PIN's read tables.
-// Guarded reads (ArgsOk): inline only when the call's arguments show none of the exposure below; else queued.
+// Guarded reads (TestOk's tAvCur..tDistance): inline only when the call's arguments show none of the exposure below; else queued.
 // Actor values: a cached value's getter refreshes a stale cache entry (float, then a dirty byte cleared) unlocked
 // (006B2230 > 007261D0 for AVs with info flag bit 18; 006B23A0 > 00726260, bit 19), and 007261A0 reads the float
 // before the byte, so a reader beside a refresh can take the stale float as current. Their invalidators 007260E0 and
@@ -738,8 +740,8 @@ void InstallDumpCap(uint32_t cap) {
 volatile LONG g_stopped = 0;  // the check saw an overlap, or the ledger was full: PIN's marks off for the session
 volatile bool g_ready = false;  // the kinds below are recorded
 // Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture), with its kind.
-// kNeutral: registrations and waits; kAvCur..kDistance: guarded reads (reads for the ledger, ArgsOk at the check)
-enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind, kAvCur, kAvMax, kAvPct, kDistance };
+// kNeutral: registrations and waits
+enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind };
 enum Guard : uint8_t { kPX = 1, kPS = 2 };  // PIN's lock around the call: exclusive, shared
 struct KindSlot { uintptr_t fn; uint8_t kind, guard, test; };
 // Batch 2d rows (PLAN-2d.md): each with its argument test and, where it shares data with another moved row, PIN's lock.
@@ -901,7 +903,7 @@ int AvArg(uintptr_t args, uintptr_t self) {
 }
 uint32_t AvFlags(int av) { return Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(g_exe + 0x20F6310) + 8 + av * 8) + 0x60); }
 // The actor's cache entries for av are clean or absent, so the getters store nothing.
-bool AvClean(uintptr_t self, int av, uint8_t kind) {
+bool AvClean(uintptr_t self, int av, uint8_t t) {  // t: tAvCur, tAvMax or tAvPct
     const uintptr_t process = Read<uintptr_t>(self + 0xB8 + 0x40);  // the actor's ActorValueOwner +0x40, as 006B2230
     const uintptr_t caches = process ? Read<uintptr_t>(process + 0x50) : 0;
     if (!caches) return true;  // no caches: the getters compute and store nothing
@@ -912,23 +914,13 @@ bool AvClean(uintptr_t self, int av, uint8_t kind) {
         const uintptr_t entries = Read<uintptr_t>(caches + at);
         return i < 0 || !entries || Read<uint8_t>(entries + static_cast<uintptr_t>(i) * 8 + 4) != 0;
     };
-    return !(kind != kAvMax && stale(18, 0x319B0E0, 0x30)) && !(kind != kAvCur && stale(19, 0x319B370, 0x48));
+    return !(t != tAvMax && stale(18, 0x319B0E0, 0x30)) && !(t != tAvCur && stale(19, 0x319B370, 0x48));
 }
 
-// The guarded reads' arguments, from AttemptFunctionCall's frame at the callable test (rbp as set at 0144E380): the
-// self object at rbp-0xC0, the argument array (Variables of 0x10 bytes) at rbp-0x60 with its count at rbp-0x50, as
-// 01461D00 reads them next. Anything not positively identified queues.
-bool ArgsOk(uint8_t kind, uintptr_t rbp) {
-    const uintptr_t args = Read<uintptr_t>(rbp - 0x60);
-    if (!args || Read<uint32_t>(rbp - 0x50) != 1) return false;
-    const uintptr_t self = ObjectForm(Read<uintptr_t>(rbp - 0xC0));
-    const auto plain = [](uintptr_t f) { return f && (Read<uint8_t>(f + 0x1A) == 0x3D || Read<uint8_t>(f + 0x1A) == 0x3E); };
-    if (kind == kDistance) return plain(self) && plain(ObjectForm(VarObject(args)));
-    const int av = AvArg(args, self);
-    return av >= 0 && AvClean(self, av, kind);
-}
-// Batch 2d's tests (PLAN-2d.md cites each): ShouldUseTaskQueue 006D1EE0 (reads a mode, its own TLS and a mask; a tasklet
-// may call it), a plain reference (as kDistance), Is3DLoaded's own test (00A2D550: Get3D, vfunc +0x380, non-null), the
+// The arguments come from AttemptFunctionCall's frame at the callable test (rbp as set at 0144E380): the self object at
+// rbp-0xC0, the argument array (Variables of 0x10 bytes) at rbp-0x60 with its count at rbp-0x50, as 01461D00 reads
+// them next. Anything not positively identified queues. Batch 2d's tests (PLAN-2d.md cites each): ShouldUseTaskQueue 006D1EE0 (reads a mode, its own TLS and a mask; a tasklet
+// may call it), a plain reference (as GetDistance's), Is3DLoaded's own test (00A2D550: Get3D, vfunc +0x380, non-null), the
 // player's form ID 0x14, a bool Variable (type 5, value qword at +8, 009F8180), the owner types NPC_ 0x2B and FACT 0x0B.
 bool TestOk(uint8_t t, uintptr_t rbp) {
     const auto queues = [] { return reinterpret_cast<bool (*)()>(g_exe + 0x6D1EE0)(); };
@@ -939,31 +931,39 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     const auto type = [](uintptr_t f) { return f ? Read<uint8_t>(f + 0x1A) : uint8_t(0); };
     const auto plain = [&](uintptr_t f) { return type(f) == 0x3D || type(f) == 0x3E; };
     const uintptr_t vt0 = n ? Read<uintptr_t>(args) : 1;  // arg 0's raw type; 1: no argument
-    const uintptr_t arg0 = n ? ObjectForm(VarObject(args)) : 0;
+    const auto arg0 = [&] { return n ? ObjectForm(VarObject(args)) : 0; };  // a form lookup under the map's lock
     const bool actor = type(self) == 0x3E, npc = actor && Read<uint32_t>(self + 0x14) != 0x14;
     switch (t) {
     case tQueueSelf: return plain(self) && queues();
     case tSelf: return plain(self);
-    case tArg0: return plain(arg0);
-    case tArg0OrNone: return vt0 >= 16 && !(vt0 & 1) && (!Read<uintptr_t>(args + 8) || plain(arg0));  // None: the player
+    case tArg0: return plain(arg0());
+    case tArg0OrNone:  // None (type 0, or an object type with no object) means the player
+        return vt0 == 0 || (vt0 >= 16 && !(vt0 & 1) && (!Read<uintptr_t>(args + 8) || plain(arg0())));
     case tNotPlayer: return npc;
     case tCombat: return npc && Read<uintptr_t>(self + 0x160);  // StopCombat's own test (009EB256)
     case t3D: return actor && reinterpret_cast<uintptr_t (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(self) + 0x380))(self);
     case tTrue0: return vt0 == 5 && Read<uint64_t>(args + 8) != 0;
-    case tNpc0: return type(arg0) == 0x2B;
-    case tFaction0: return type(arg0) == 0x0B;
+    case tNpc0: return type(arg0()) == 0x2B;
+    case tFaction0: return type(arg0()) == 0x0B;
     case tAvSet: {  // no cache flag (bits 18, 19) and no update callback 0319A460[av]
         const int av = n == 2 ? AvArg(args, self) : -1;
         return av >= 0 && !(AvFlags(av) >> 18 & 3) && !Read<uintptr_t>(g_exe + 0x319A460 + av * 8);
     }
     case tAlpha:  // no refraction extra (0015EBB0 on the list at +0x70), Invisibility 0x36's cache entry clean
-        return actor && !reinterpret_cast<uintptr_t (*)(uintptr_t)>(g_exe + 0x15EBB0)(self + 0x70) && AvClean(self, 0x36, kAvCur);
+        return actor && !reinterpret_cast<uintptr_t (*)(uintptr_t)>(g_exe + 0x15EBB0)(self + 0x70) && AvClean(self, 0x36, tAvCur);
     case tOutfit: return type(self) == 0x2B && Read<uint32_t>(self + 0x14) >> 24 != 0xFF;  // not a temporary form
     case tShader: return type(self) == 0x55 && !Read<uintptr_t>(self + 0x160);  // no ambient sound (005CFB40)
     case tSky: {  // the Sky exists and has a current weather (+0x48), so SetWeather does not force one (0040E0C0)
         const uintptr_t sky = Read<uintptr_t>(g_exe + 0x31390E0);
         return sky && Read<uintptr_t>(sky + 0x48);
     }
+    case tAvCur:
+    case tAvMax:
+    case tAvPct: {  // one AV name argument; the actor's cache entry for it clean or absent
+        const int av = n == 1 ? AvArg(args, self) : -1;
+        return av >= 0 && AvClean(self, av, t);
+    }
+    case tDistance: return n == 1 && plain(self) && plain(arg0());
     case tCellOwner: {  // loadedData +0x130 with its encounter zone +0x160 set (it only goes from null to set)
         const uintptr_t ld = type(self) == 0x3C ? Read<uintptr_t>(self + 0x130) : 0;
         return ld && Read<uintptr_t>(ld + 0x160);
@@ -995,7 +995,6 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     if (kind == kNeutral) return true;
     if (Ledger(stack, 0)) return InterlockedIncrement64(&g_ordered), false;
     if (slot.test && !TestOk(slot.test, rbp)) return InterlockedIncrement64(&g_refused[slot.test]), false;
-    if (kind >= kAvCur && !ArgsOk(kind, rbp)) return InterlockedIncrement64(&g_guarded), false;
     return true;
 }
 
@@ -1133,16 +1132,16 @@ void Install() {
     if (actorReads || audited) mark(kSerial, kOther, false), g_unmarks += static_cast<int>(std::size(kSerial));
     const auto each = [&](bool callable) {
         if (fast) mark(kPure, kPureKind, callable);
-        if (actorReads) mark(kActorReads, kRead, callable), mark(kAvCurReads, kAvCur, callable),
-            mark(kAvPctReads, kAvPct, callable);
-        if (tasklets) mark(kTasklet, kRead, callable), mark(kDistanceRead, kDistance, callable);
+        if (actorReads) mark(kActorReads, kRead, callable), mark(kAvCurReads, kRead, callable, SIZE_MAX, 0, tAvCur),
+            mark(kAvPctReads, kRead, callable, SIZE_MAX, 0, tAvPct);
+        if (tasklets) mark(kTasklet, kRead, callable), mark(kDistanceRead, kRead, callable, SIZE_MAX, 0, tDistance);
         if (registrations) mark(kRegister, kNeutral, callable, kRegisterAB);
         if (latent) mark(kLatent, kNeutral, callable);
         if (functors) mark(kFunctors, kWrite, callable, 0);
         if (writers) mark(kWriters, kWrite, callable, 0);
         if (writers) mark(kGuarded, kWrite, callable, 0, kPX);
         if (cheapReads) mark(kCheapReads, kRead, callable);
-        if (parity) mark(kParity, kRead, callable), mark(kAvMaxReads, kAvMax, callable);
+        if (parity) mark(kParity, kRead, callable), mark(kAvMaxReads, kRead, callable, SIZE_MAX, 0, tAvMax);
         if (audited)
             mark(kAuditReads, kRead, callable), mark(kAuditWrites, kWrite, callable), mark(kAuditWrites1b, kWrite, callable),
                 mark(kLedgerReads, kRead, callable), mark(kLedgerWrites, kWrite, callable);

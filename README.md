@@ -47,7 +47,7 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   It also runs 19 guarded rows whose guard is the order ledger (a script's read waits for its own earlier write, as
   before), and with TaskletActorReads 62 more under the plugin's own lock, which every call of such a native takes, so
   two scripts never change the same flags at once. SKSE's UI.OpenCustomMenu and CloseCustomMenu, which post to the
-  same UI message queue as the moved menu natives, then wait a slice. With both switches, 28 more run at once only when
+  same UI message queue as the moved menu natives, then wait a slice. With both switches, 27 more (and HasMagicEffectWithKeyword, from TaskletParity) run at once only when
   their arguments pass a test (the reference is a plain one, its 3D is loaded, the game would queue the work anyway, a
   bool is true, an owner has the right type), else they wait a slice; SKSE's Form.SetPlayerKnows then waits a slice.
 - Every function above runs at once only during the engine's script update, never in the two later passes where the
