@@ -3,11 +3,10 @@
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
 // TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletWriters, TaskletCheapReads, TaskletParity, Rollover,
-// ExtraRounds, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, SharedReads,
-// SharedReadsAB, SharedReadsABOnFirst, WritersAB, WritersABOnFirst; FastMode gates every Tasklet* switch, ExtraRounds
-// and SharedReads). With ExtraRounds the VM update job runs up to that many more rounds a frame while calls wait. Log:
+// ExtraRounds, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
+// WritersABOnFirst; FastMode gates every Tasklet* switch and ExtraRounds, and needs the overlap check). With ExtraRounds the VM update job runs up to that many more rounds a frame while calls wait. Log:
 // PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at
-// 0144E98D) FastMode and SharedReads are off.
+// 0144E98D) FastMode is off.
 #define NOMINMAX
 #include <windows.h>
 #include <shlobj.h>
@@ -36,8 +35,8 @@ volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unforma
 volatile LONG64 g_queued = 0, g_written = 0, g_logDropped = 0, g_maxUsed = 0;  // OffThreadLog's entries, ring bytes
 volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              // DumpStackCap's
 volatile double g_dumpMsMax = 0;                                                 // written by the dumping thread only
-volatile LONG64 g_grants = 0, g_overlap = 0, g_frozen = 0;  // SharedReads' shared calls, update overlaps (each
-// stops it), and calls not shared while a save froze the VM
+volatile LONG64 g_overlap = 0, g_frozen = 0;  // the overlap check: overlaps seen (the first stops PIN's marks), and
+// PIN-marked calls queued while a save froze the VM
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
 void Line(const char* fmt, ...) {
@@ -70,10 +69,10 @@ DWORD WINAPI CountsLoop(void*) {
         Sleep(60000);
         Line("slices rollover=%lld us=%.0f; rounds extra=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log "
              "queued=%lld written=%lld dropped=%lld max_kb=%u; dumps=%lld stacks=%lld skipped=%lld dump_ms_max=%.1f; "
-             "shared grants=%lld overlap=%lld frozen=%lld",
+             "overlap=%lld frozen=%lld",
              g_rollCalls, g_rollTicks * g_msPerTick * 1000, g_extraRounds, g_extraTicks * g_msPerTick * 1000,
              g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
-             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_grants, g_overlap, g_frozen);
+             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen);
     }
 }
 
@@ -605,22 +604,9 @@ void InstallDumpCap(uint32_t cap) {
     Line("DumpStackCap=%u: installed (dump 0144CF90 hooked)", g_dumpCap);
 }
 
-// --- listed reads share the script object's run lock (SharedReads, SharedReadsAB) --------------------------------------
-// A tasklet's member call whose target Object another stack holds (TryLockForRunning 01423340 fails, +0x18 owner) is
-// queued to the message slice (0144E6E5), a frame later. A native touches no script variable, so for the listed reads
-// (kTasklet, kActorReads, kCheapReads, kParity, kSharedGet) the lock only serializes Papyrus natives on one Object: Grant answers that failed try-lock "taken" for the
-// AttemptCall frame (provisional), and Check, at the frame's callable test, keeps the grant only for a listed,
-// marked, non-latent NativeFunctionBase; else it answers "not callable", which queues the call as the failed lock did.
-// The fake grant takes nothing: every unlock (01423370) is owner-checked, the stack refcount drop inside that branch.
-// Never shared: writers, latent natives, registrations, functors, static calls, an Object whose lock bit 0 is set.
-// Off by default: the owner may be the Object's own script code between two of its own natives (ModActorValue -10,
-// then +10 on Self), which Papyrus keeps whole against other stacks' calls; a shared read sees the state between.
-constexpr const char* kSharedGet[][2] = {{"GlobalVariable", "GetValue"}};  // 00A217F0 writes nothing
-struct Shared { uintptr_t obj, stack; };
-thread_local Shared t_shared = {};
-volatile LONG g_share = 0, g_stopped = 0;  // the lever's arm (SharedReadsAB flips it); stopped: PIN off for the session
-// Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture): the overlap check below
-// turns them all off if the message slice is ever seen beside a tasklet, the premise every mark rests on.
+// --- the overlap check: every PIN mark rests on the message slice never running beside a tasklet -------------------
+volatile LONG g_stopped = 0;  // the check saw an overlap: PIN's marks off for the session
+// Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture).
 uintptr_t g_marked[160];
 volatile LONG g_markedCount = 0;
 bool Marked(uintptr_t fn) {
@@ -641,108 +627,41 @@ int UpdateBeside() {
                ? 1
                : 2;
 }
-// Queues this call (the vanilla path); on an overlap also turns every PIN mark and SharedReads off for the session.
-bool Refuse(int v) {
+void Unmark() {
+    for (LONG i = 0; i < g_markedCount; ++i) *reinterpret_cast<volatile uint8_t*>(g_marked[i] + 0x41) = 0;
+}
+// At the tasklet call's callable test 0144E990 (IFunction slot 0x98, CanBeCalledFromTasklets): a PIN-marked native
+// called while the update holds vm+0x9384 on another thread queues (the vanilla path); on an overlap every PIN mark
+// also turns off for the session.
+bool Check(uintptr_t fn) {
+    const bool r = reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98))(fn);
+    if (!r || !g_markedCount) return r;
+    const int v = UpdateBeside();
+    if (!v || !Marked(fn)) return r;
     if (v == 1) return InterlockedIncrement64(&g_frozen), false;
     InterlockedIncrement64(&g_overlap);
     if (!InterlockedExchange(&g_stopped, 1)) {
-        for (LONG i = 0; i < g_markedCount; ++i) *reinterpret_cast<volatile uint8_t*>(g_marked[i] + 0x41) = 0;
-        Line("overlap: the VM update ran on thread %ld beside a tasklet call; %ld PIN marks and SharedReads off for the "
-             "session", Read<LONG>(g_vm + 0x9384), g_markedCount);
+        Unmark();
+        Line("overlap: the VM update ran on thread %ld beside a tasklet call; %ld PIN marks off for the session",
+             Read<LONG>(g_vm + 0x9384), g_markedCount);
     }
     return false;
 }
-using TryLock = bool (*)(uintptr_t, uintptr_t);
 
-template <class T> bool Listed(const T& table, const char* type, const char* name) {
-    for (const auto& n : table)
-        if (!_stricmp(n[0], type) && !_stricmp(n[1], name)) return true;
-    return false;
-}
-const char* FnString(uintptr_t fn, int slot) {  // IFunction GetName (1), GetObjectTypeName (2): BSFixedString&
-    const auto s = reinterpret_cast<uintptr_t (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + slot * 8))(fn);
-    const char* c = s ? Read<const char*>(s) : nullptr;
-    return c ? c : "";
-}
-
-// Patch A, from the call at 0144E621 (rsp: AttemptCall's frame). Called by address, so a hook on 01423340 chains.
-bool Grant(uintptr_t obj, uintptr_t stack, uintptr_t rsp) {
-    const bool r = reinterpret_cast<TryLock>(g_exe + 0x1423340)(obj, stack);
-    t_shared = {};
-    if (r || !g_share || g_stopped || !Read<uint8_t>(rsp + 0x5168) || Read<uint32_t>(rsp + 0x48) != 0) return r;
-    const uintptr_t f = Read<uintptr_t>(obj + 0x18);  // fromTasklet, a member call; the owner, lock bit 0 clear
-    if (!(f & ~static_cast<uintptr_t>(1)) || (f & 1)) return r;
-    t_shared = {obj, stack};
-    return true;
-}
-
-// Patch B, from the call at 0144E990 (IFunction slot 0x98, CanBeCalledFromTasklets; rsp: AttemptCall's frame).
-bool Check(uintptr_t fn, uintptr_t rsp, uintptr_t stack) {
-    if (!t_shared.obj || t_shared.obj != Read<uintptr_t>(rsp + 0x40) || t_shared.stack != stack) {
-        const bool r = reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98))(fn);
-        if (!r || !g_markedCount) return r;
-        const int v = UpdateBeside();
-        return v && Marked(fn) ? Refuse(v) : r;
-    }
-    t_shared = {};
-    if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x78) != g_exe + 0x143DC00 || !Read<uint8_t>(fn + 0x41) ||
-        Read<uint8_t>(fn + 0x42))
-        return false;
-    const char *type = FnString(fn, 2), *name = FnString(fn, 1);
-    if (!Listed(kTasklet, type, name) && !Listed(kActorReads, type, name) && !Listed(kCheapReads, type, name) &&
-        !Listed(kParity, type, name) && !Listed(kSharedGet, type, name))
-        return false;
-    if (const int v = UpdateBeside()) return Refuse(v);
-    InterlockedIncrement64(&g_grants);
-    return true;
-}
-
-// SharedReadsAB: flips the arm every s seconds (measuring); each flip logged with the raw QueryPerformanceCounter and
-// the local time, which the Papyrus log's lines carry.
-DWORD WINAPI AbLoop(void* s) {
-    for (;;) {
-        LARGE_INTEGER q;
-        QueryPerformanceCounter(&q);
-        SYSTEMTIME t;
-        GetLocalTime(&t);
-        Line("share=%ld qpc=%lld time=%02u:%02u:%02u grants=%lld overlap=%lld frozen=%lld", g_stopped ? 0 : g_share, q.QuadPart,
-             t.wHour, t.wMinute, t.wSecond, g_grants, g_overlap, g_frozen);
-        Sleep(static_cast<DWORD>(reinterpret_cast<uintptr_t>(s)) * 1000);
-        InterlockedExchange(&g_share, !g_share);
-    }
-}
-
-// Both call sites byte-checked before either is written; B (the check) always, A (the grant) with SharedReads, B first
-// so no grant reaches an unpatched check.
-bool InstallCheck(bool grant, UINT ab) {
-    static const uint8_t a[8] = {0xD3, 0xE8, 0x1A, 0x4D, 0xFD, 0xFF, 0x84, 0xC0},  // 0144E620: call 01423340
-        b0[8] = {0x48, 0x8B, 0x4C, 0x24, 0x50, 0x48, 0x8B, 0x01},                     // 0144E988: rcx = fn, rax = vtable
+// The call 0144E990 goes to Check through a stub (fn stays in rcx); the nop after it keeps the call's 6 bytes.
+bool InstallCheck() {
+    static const uint8_t b0[8] = {0x48, 0x8B, 0x4C, 0x24, 0x50, 0x48, 0x8B, 0x01},  // 0144E988: rcx = fn, rax = vtable
         b[8] = {0xFF, 0x90, 0x98, 0x00, 0x00, 0x00, 0x84, 0xC0};                      // 0144E990: call [rax+0x98]
-    if (memcmp(reinterpret_cast<void*>(g_exe + 0x144E620), a, 8) || memcmp(reinterpret_cast<void*>(g_exe + 0x144E988), b0, 8) ||
-        memcmp(reinterpret_cast<void*>(g_exe + 0x144E990), b, 8))
+    uint8_t* sb = nullptr;
+    if (memcmp(reinterpret_cast<void*>(g_exe + 0x144E988), b0, 8) || memcmp(reinterpret_cast<void*>(g_exe + 0x144E990), b, 8) ||
+        !(sb = Stub()))
         return false;
-    uint8_t *sa = Stub(), *sb = Stub();
-    if (!sa || !sb) return false;
-    memcpy(sa, "\x4C\x8D\x44\x24\x08", 5);  // lea r8,[rsp+8]
-    AbsJump(sa + 5, reinterpret_cast<uintptr_t>(&Grant));
-    memcpy(sb, "\x48\x8D\x54\x24\x08\x49\x89\xD8", 8);  // lea rdx,[rsp+8]; mov r8,rbx
-    AbsJump(sb + 8, reinterpret_cast<uintptr_t>(&Check));
-    InterlockedExchange(&g_share, ab && !Ini("SharedReadsABOnFirst", 0) ? 0 : 1);  // A/B starts off unless asked
-    uint8_t pb[8] = {0xE8, 0, 0, 0, 0, 0x90, 0x84, 0xC0}, pa[8];
+    AbsJump(sb, reinterpret_cast<uintptr_t>(&Check));
+    uint8_t pb[8] = {0xE8, 0, 0, 0, 0, 0x90, 0x84, 0xC0};
     const int32_t rb = static_cast<int32_t>(reinterpret_cast<intptr_t>(sb) - static_cast<intptr_t>(g_exe + 0x144E995));
-    const int32_t ra = static_cast<int32_t>(reinterpret_cast<intptr_t>(sa) - static_cast<intptr_t>(g_exe + 0x144E626));
     memcpy(pb + 1, &rb, 4);
-    memcpy(pa, a, 8);
-    memcpy(pa + 2, &ra, 4);
     Store8(0x144E990, pb);
-    if (grant) Store8(0x144E620, pa);
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    Line("overlap check installed (0144E990); SharedReads=%d%s SharedReadsAB=%u qpf=%lld", grant,
-         grant ? " (0144E621)" : "", ab, f.QuadPart);
-    if (grant && ab)
-        if (const HANDLE t = CreateThread(nullptr, 0, &AbLoop, reinterpret_cast<void*>(static_cast<uintptr_t>(ab)), 0, nullptr))
-            CloseHandle(t);
+    Line("overlap check installed (0144E990)");
     return true;
 }
 
@@ -788,6 +707,7 @@ void SetWriters(LONG on) {
     InterlockedExchange(&g_writers, on);
     for (int i = 0; i < g_abCount; ++i)
         *reinterpret_cast<volatile uint8_t*>(g_abFns[i] + 0x41) = static_cast<uint8_t>(on);
+    if (on && g_stopped) Unmark();  // a stop during the stores above
 }
 DWORD WINAPI WritersLoop(void* s) {
     for (;;) {
@@ -840,13 +760,11 @@ void Install() {
     if (pt) Line("Papyrus Tweaks' native speed-up at 0144E98D: FastMode off, tasklet marks left to it");
     // FastMode: PIN's own fast mode, every Tasklet* switch; off beside Papyrus Tweaks' (one fast mode at a time).
     // Marks only with the recorder (Capture) and the overlap check (InstallCheck) in place.
-    const bool asked = !pt && on("FastMode", 1), recorder = asked && Capture(true),
-               shared = recorder && on("SharedReads", 0),
-               fast = recorder && InstallCheck(shared, shared ? Ini("SharedReadsAB", 0) : 0);
+    const bool asked = !pt && on("FastMode", 1), recorder = asked && Capture(true), fast = recorder && InstallCheck();
     if (recorder && !fast) Capture(false);
     if (asked && !fast)
-        Line("FastMode: off, no mark recorder or overlap check (01446483, 0144E620 or 0144E988/0144E990 is not the "
-             "game's code, or no stub page)");
+        Line("FastMode: off, no mark recorder or overlap check (01446483 or 0144E988/0144E990 is not the game's code, "
+             "or no stub page)");
     const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
                actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
                functors = fast && on("TaskletFunctors", 1), writers = fast && on("TaskletWriters", 1),
@@ -862,7 +780,6 @@ void Install() {
     if (on("OffThreadLog", 1)) InstallOffThreadLog(Ini("LogQueueKB", 2048));
     else Line("OffThreadLog=0: left");
     if (!noDumps) InstallDumpCap(Ini("DumpStackCap", 500));
-    if (!fast) Line("overlap check and SharedReads: off with FastMode off");
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     const UINT ab = Ini("WritersAB", 0);
     const auto mark = [&](const auto& table, bool callable, size_t abFrom = SIZE_MAX) {  // rows from abFrom: WritersAB
