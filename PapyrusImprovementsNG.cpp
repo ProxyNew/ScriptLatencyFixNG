@@ -1,10 +1,12 @@
-// Papyrus Improvements NG 0.6.0: an SKSE plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and
+// Papyrus Improvements NG 0.7.0: an SKSE plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
 // TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletWriters, TaskletCheapReads, TaskletParity, Rollover,
-// ExtraRounds, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
-// WritersABOnFirst; FastMode gates every Tasklet* switch and ExtraRounds, and needs the overlap check). With ExtraRounds the VM update job runs up to that many more rounds a frame while calls wait. Log:
+// NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
+// WritersABOnFirst; FastMode gates every Tasklet* switch, and needs the overlap check, the native-call hook and the
+// VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
+// has no write pending (the order ledger). Log:
 // PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at
 // 0144E98D) FastMode is off.
 #define NOMINMAX
@@ -27,8 +29,6 @@ bool g_dataLoaded = false, g_installed = false;
 char g_dir[MAX_PATH];                              // the DLL's folder, with the trailing backslash
 double g_msPerTick = 0;                            // QueryPerformanceCounter's
 volatile LONG64 g_rollCalls = 0, g_rollTicks = 0;  // the rollover's extra slices and their time
-volatile LONG64 g_extraRounds = 0, g_extraTicks = 0;  // ExtraRounds' rounds and their time
-volatile LONG g_rounds = 0;  // extra rounds a frame may run: ExtraRounds (0..3) once the job slot is swapped, under FastMode
 int g_marks = 0;                                   // the tasklet natives marked
 int g_unmarks = 0;                                 // the natives unmarked (TaskletActorReads' writers)
 volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unformatted (nothing reads them), dropped (cap)
@@ -37,6 +37,7 @@ volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              /
 volatile double g_dumpMsMax = 0;                                                 // written by the dumping thread only
 volatile LONG64 g_overlap = 0, g_frozen = 0;  // the overlap check: overlaps seen (the first stops PIN's marks), and
 // PIN-marked calls queued while a save froze the VM
+volatile LONG64 g_ordered = 0;  // PIN-marked calls the order ledger queued (their stack had a write pending)
 
 // One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
 void Line(const char* fmt, ...) {
@@ -67,12 +68,12 @@ UINT Ini(const char* k, int d) {
 DWORD WINAPI CountsLoop(void*) {
     for (;;) {
         Sleep(60000);
-        Line("slices rollover=%lld us=%.0f; rounds extra=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log "
+        Line("slices rollover=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log "
              "queued=%lld written=%lld dropped=%lld max_kb=%u; dumps=%lld stacks=%lld skipped=%lld dump_ms_max=%.1f; "
-             "overlap=%lld frozen=%lld",
-             g_rollCalls, g_rollTicks * g_msPerTick * 1000, g_extraRounds, g_extraTicks * g_msPerTick * 1000,
+             "overlap=%lld frozen=%lld ordered=%lld",
+             g_rollCalls, g_rollTicks * g_msPerTick * 1000,
              g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
-             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen);
+             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen, g_ordered);
     }
 }
 
@@ -80,14 +81,15 @@ DWORD WINAPI CountsLoop(void*) {
 // Readers marked callable from tasklets, so a call runs inline instead of in a later frame's message slice: each
 // writes nothing shared and reads state no tasklet writes; a value read one or more
 // frames sooner counts as exact. A member native on an object whose lock another stack holds
-// is still queued to the message slice (AttemptCall 0144E370), mark or not. GetDistance and GetPositionX/Y/Z read
-// the position no tasklet-callable native writes. Actor reads: kActorReads, behind
+// is still queued to the message slice (AttemptCall 0144E370), mark or not. GetPositionX/Y/Z read one aligned float
+// each. Not GetDistance: during the section the main thread moves pending projectiles (007EE3E0 > SetPosition 002EA960),
+// so a distance could mix two of a projectile's positions. Actor reads: kActorReads, behind
 // TaskletActorReads, which first unmarks their only inline writers (kSerial).
 // Quest stage/flag reads and game time see another stack's queued write one frame later; RandomFloat/RandomInt share
 // the engine's unlocked generator (a race repeats a number, never crashes).
 constexpr const char* kTasklet[][2] = {{"Game", "GetPlayer"}, {"Utility", "GetCurrentRealTime"},
                                        {"Weather", "GetCurrentWeather"}, {"ObjectReference", "Is3DLoaded"},
-                                       {"ObjectReference", "GetDistance"}, {"ObjectReference", "GetPositionX"},
+                                       {"ObjectReference", "GetPositionX"},
                                        {"ObjectReference", "GetPositionY"}, {"ObjectReference", "GetPositionZ"},
                                        {"Quest", "IsStageDone"}, {"Quest", "GetCurrentStageID"}, {"Quest", "IsRunning"},
                                        {"Quest", "IsCompleted"}, {"Utility", "RandomFloat"}, {"Utility", "RandomInt"},
@@ -120,8 +122,11 @@ constexpr const char* kLatent[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenu
                                       {"ActiveMagicEffect", "RegisterForSingleUpdateGameTime"}};
 // The only inline writers of what kActorReads reads; unmarked first, so no tasklet writes that data.
 constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"}};
-constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "GetActorValuePercentage"},
-                                          {"Actor", "GetActorValue"}, {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
+// Not GetActorValue, GetActorValuePercentage or GetActorValueMax: reading a cached actor value refreshes its cache
+// unlocked (006B2230 > 007261D0, 006B23A0 > 00726230/00726260; the armor rating 00726940 stores 0 before the sum), so
+// a reader beside the refresh, on a tasklet or the main thread, can get 0.
+constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"},
+                                          {"Actor", "IsInFaction"}, {"Actor", "GetFactionRank"},
                                           {"Actor", "IsSneaking"},
                                           {"ObjectReference", "GetItemCount"}, {"Form", "HasKeyword"}, {"FormList", "GetAt"}};
 // Writers that only check the reference and hand the change on, as the game's own marked AddItem and Enable do: MoveTo,
@@ -169,18 +174,26 @@ constexpr const char* kCheapReads[][2] = {{"Location", "IsChild"}, {"Weather", "
 // Cell.IsAttached 00A274E0 (byte +0x44), ObjectReference.GetBaseObject 00A2D060 (extra data under the list's read lock
 // 00179250, then base +0x40). Behind kActorReads' guard (ForceRefTo, Clear, AddForms unmarked): FormList.GetSize
 // 00A16B50 and HasForm 00A17650 > 00319AE0 (GetAt's arrays +0x38, +0x20/+0x30); Actor.IsEquipped 009E8D20 > 0022EA00
-// (GetItemCount's unlocked inventory walk, no SetWorn: arg 0); GetActorValueMax 009E8340 (GetActorValue's owner +0x10
-// and modifiers 006B29C0); GetEquippedWeapon 006B76C0 > 0070DB20 (middleHigh +0x220/+0x260); HasMagicEffectWithKeyword
+// (GetItemCount's unlocked inventory walk, no SetWorn: arg 0); GetEquippedWeapon 006B76C0 > 0070DB20 (middleHigh +0x220/+0x260); HasMagicEffectWithKeyword
 // 005C2C10 (the effect list ForceRefTo's AddSpell writes); Game.FindClosestActor 007783A0 (high-actor handles resolved
 // as GetCombatTarget, positions as GetDistance); FindClosest/FindRandomReferenceOfAnyTypeInList 00A0C090/00A0C340
 // (the list copied as GetAt reads it, each cell's refs under its spinlock +0x120 in 001A6AB0/001A6980, RandomInt's
 // generator).
 constexpr const char* kParity[][2] = {{"Cell", "IsAttached"}, {"ObjectReference", "GetBaseObject"},
                                       {"FormList", "GetSize"}, {"FormList", "HasForm"}, {"Actor", "IsEquipped"},
-                                      {"Actor", "GetActorValueMax"}, {"Actor", "GetEquippedWeapon"},
+                                      {"Actor", "GetEquippedWeapon"},
                                       {"Actor", "HasMagicEffectWithKeyword"}, {"Game", "FindClosestActor"},
                                       {"Game", "FindClosestReferenceOfAnyTypeInList"},
                                       {"Game", "FindRandomReferenceOfAnyTypeInList"}};
+// Natives the game itself marks callable that change no game state, so calling one leaves no write pending for the
+// order ledger (below). The game's other marks (AddItem, Enable, Disable, Spell.Cast, GlobalVariable.SetValue, alias
+// and registration writers) count as writes, as does every native not listed here or in PIN's read tables.
+constexpr const char* kPure[][2] = {
+    {"Math", "abs"}, {"Math", "acos"}, {"Math", "asin"}, {"Math", "atan"}, {"Math", "Ceiling"}, {"Math", "cos"},
+    {"Math", "DegreesToRadians"}, {"Math", "Floor"}, {"Math", "pow"}, {"Math", "RadiansToDegrees"}, {"Math", "sin"},
+    {"Math", "sqrt"}, {"Math", "tan"}, {"GlobalVariable", "GetValue"}, {"Game", "GetForm"}, {"Game", "GetFormFromFile"},
+    {"Alias", "GetOwningQuest"}, {"LocationAlias", "GetLocation"}, {"ReferenceAlias", "GetReference"},
+    {"Debug", "Trace"}, {"Debug", "TraceStack"}};
 
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
@@ -241,58 +254,27 @@ uint64_t RolloverUpdate(uintptr_t vm, float ms) {
     return r;
 }
 
-// --- extra rounds (ExtraRounds) ------------------------------------------------------------------------------------
+// --- the VM update job ----------------------------------------------------------------------------------------------
 // Job_VM_update 006D2CD0 runs once a frame from the job table slot 02011A90, which WinMain 0063E970 copies into its job
-// list (00640120 > 005FADD0 > 005FC5C0) after SKSE loads plugins: ProcessRegisteredUpdates 009BFB00 (VM::Update with no
-// SkyrimVM lock held), then the tasklet jobs of job list 0 (03177150, 005FBFD0): the VM's slot 18 (+0x90) queues them,
-// JobList Begin 00CF67F0, Finish 00CF6810 waits for them, CallClear 00CF68A0. When that round left at least the floor
-// (01AD282C) of the budget (fUpdateBudgetMS 02019480 x 017A7944, 009BFB00's own when the job passes 0) and calls wait
-// (vm+0x8278), up to ExtraRounds more rounds run on the job's own thread, each as VM::Update 01444210 runs its shares:
-// under the freeze lock vm+0x9384, only while the VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1), the
-// slice 0144F620 (budget x 0.45, 01AD2858) and the resume 0144F8A0 (x 0.40, 01847574); then the tasklet jobs as above.
-// A call a round's tasklets queue runs in the next round: the same frame instead of the next. Skipped: 006D2CD0's
-// no-op calls (00CF6A70/80) and its VM refcount, which the VM, alive for the whole run, does not need.
+// list (00640120 > 005FADD0 > 005FC5C0) after SKSE loads plugins: ProcessRegisteredUpdates 009BFB00 (VM::Update),
+// then the tasklet jobs of job list 0 (03177150): the VM's slot 18 (+0x90) queues them, JobList Finish 00CF6810 waits.
+// (ExtraRounds, more rounds of the slice and tasklets after that, is gone: its slice ran a call queued after a write in
+// the write's own frame, before Job_Post_process applied the write, a script-visible order vanilla never gives.)
 using Job = void (*)(void*, void*, void*, void*);
 Job g_job = nullptr;
 
-bool Round(uintptr_t vm, float ms) {
-    bool ran = false;
-    Lock(vm + 0x9384);
-    const uintptr_t freeze = Read<uintptr_t>(vm + 0xA0);
-    if (Read<int32_t>(vm + 0x939C) == 0 &&
-        !reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(freeze) + 8))(freeze)) {
-        uint32_t waiting = 0, queued = 0, resumed = 0;  // the shares' stats out-params, unused
-        reinterpret_cast<Slice>(g_exe + 0x144F620)(vm, ms * Read<float>(g_exe + 0x1AD2858), &waiting, &queued);
-        reinterpret_cast<void (*)(uintptr_t, float, uint32_t*)>(g_exe + 0x144F8A0)(
-            vm, ms * Read<float>(g_exe + 0x1847574), &resumed);
-        ran = true;
-    }
-    Unlock(vm + 0x9384);
-    if (!ran) return false;
-    const uintptr_t list = Read<uintptr_t>(g_exe + 0x3177150);
-    reinterpret_cast<void (*)(uintptr_t, uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(vm) + 0x90))(vm, list);
-    reinterpret_cast<void (*)(uintptr_t, void*, bool)>(g_exe + 0xCF67F0)(list, nullptr, false);  // as 006D2D4C: r8d 0
-    reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCF6810)(list);
-    reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCF68A0)(list);
-    return true;
-}
-
+// The section: list 3's VM update job, the only tasklet pass in which PIN honours its marks. Vanilla also resumes
+// stacks as tasklets in list 4 (VM render-safe 006D2DA0, beside IO finish and the render) and list 6 (Job_Post_process
+// 006D34B0); there a PIN-marked call queues as in vanilla. The serving thread runs list 3, 4 and 6 in that order, and
+// JobList Finish waits for the section's tasklets, so the flag is never seen set by a list-4 or list-6 tasklet. Each
+// frame's job also starts a new epoch for the order ledger: Job_Post_process applied the previous frame's tasks.
+volatile LONG g_epoch = 1;
+volatile bool g_inSection = false;
 void RoundsJob(void* a, void* b, void* c, void* d) {
-    LARGE_INTEGER t0, t1;
-    QueryPerformanceCounter(&t0);
+    InterlockedIncrement(&g_epoch);
+    g_inSection = true;
     g_job(a, b, c, d);
-    QueryPerformanceCounter(&t1);
-    for (LONG i = g_rounds; i > 0; --i) {
-        const float budget = Read<float>(g_exe + 0x2019480) * Read<float>(g_exe + 0x17A7944);
-        if (budget - static_cast<float>((t1.QuadPart - t0.QuadPart) * g_msPerTick) < Read<float>(g_exe + 0x1AD282C) ||
-            Read<int32_t>(g_vm + 0x8278) <= 0)
-            return;
-        t0 = t1;
-        if (!Round(g_vm, budget)) return;
-        QueryPerformanceCounter(&t1);
-        InterlockedIncrement64(&g_extraRounds);
-        InterlockedAdd64(&g_extraTicks, t1.QuadPart - t0.QuadPart);
-    }
+    g_inSection = false;
 }
 
 // --- the stack-dump disable (NoStackDumps) ------------------------------------------------------------
@@ -604,15 +586,22 @@ void InstallDumpCap(uint32_t cap) {
     Line("DumpStackCap=%u: installed (dump 0144CF90 hooked)", g_dumpCap);
 }
 
-// --- the overlap check: every PIN mark rests on the message slice never running beside a tasklet -------------------
-volatile LONG g_stopped = 0;  // the check saw an overlap: PIN's marks off for the session
-// Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture).
-uintptr_t g_marked[160];
-volatile LONG g_markedCount = 0;
-bool Marked(uintptr_t fn) {
-    for (LONG i = 0; i < g_markedCount; ++i)
-        if (g_marked[i] == fn) return true;
-    return false;
+// --- the overlap check and the order ledger, at the tasklet call's callable test --------------------------------
+volatile LONG g_stopped = 0;  // the check saw an overlap, or the ledger was full: PIN's marks off for the session
+volatile bool g_ready = false;  // the kinds below are recorded
+// Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture), with its kind.
+enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind };  // kNeutral: registrations and waits
+struct KindSlot { uintptr_t fn; uint8_t kind; };
+KindSlot g_kinds[512];  // open addressing; about 100 used, written only before g_ready
+size_t KindHash(uintptr_t fn) { return (fn >> 4) * 0x9E3779B97F4A7C15ull >> 55; }
+void AddKind(uintptr_t fn, uint8_t k) {
+    for (size_t i = KindHash(fn);; i = (i + 1) & 511)
+        if (!g_kinds[i].fn || g_kinds[i].fn == fn) return void(g_kinds[i] = {fn, k});
+}
+uint8_t KindOf(uintptr_t fn) {
+    for (size_t i = KindHash(fn); g_kinds[i].fn; i = (i + 1) & 511)
+        if (g_kinds[i].fn == fn) return g_kinds[i].kind;
+    return kOther;
 }
 // VM::Update (01444210) holds the freeze lock vm+0x9384 across its message and resume slices, which run only while the
 // VM runs (vm+0x939C 0) and no freeze is asked (vm+0xA0's slot 1), the two tests IsCompletelyFrozen 01444A20 also
@@ -628,27 +617,109 @@ int UpdateBeside() {
                : 2;
 }
 void Unmark() {
-    for (LONG i = 0; i < g_markedCount; ++i) *reinterpret_cast<volatile uint8_t*>(g_marked[i] + 0x41) = 0;
+    for (const KindSlot& k : g_kinds)
+        if (k.fn && k.kind != kPureKind) *reinterpret_cast<volatile uint8_t*>(k.fn + 0x41) = 0;
 }
-// At the tasklet call's callable test 0144E990 (IFunction slot 0x98, CanBeCalledFromTasklets): a PIN-marked native
-// called while the update holds vm+0x9384 on another thread queues (the vanilla path); on an overlap every PIN mark
-// also turns off for the session.
-bool Check(uintptr_t fn) {
-    const bool r = reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98))(fn);
-    if (!r || !g_markedCount) return r;
-    const int v = UpdateBeside();
-    if (!v || !Marked(fn)) return r;
-    if (v == 1) return InterlockedIncrement64(&g_frozen), false;
-    InterlockedIncrement64(&g_overlap);
-    if (!InterlockedExchange(&g_stopped, 1)) {
-        Unmark();
-        Line("overlap: the VM update ran on thread %ld beside a tasklet call; %ld PIN marks off for the session",
-             Read<LONG>(g_vm + 0x9384), g_markedCount);
-    }
-    return false;
+void Stop(const char* why) {
+    if (InterlockedExchange(&g_stopped, 1)) return;
+    Unmark();
+    Line("%s; PIN marks off for the session", why);
 }
 
-// The call 0144E990 goes to Check through a stub (fn stays in rcx); the nop after it keeps the call's 6 bytes.
+// The order ledger: a script's own read must see its own earlier write. Many writers only post their work (the task
+// queue 006595D0, functors, the story teller, the player's teleport request), which the main thread applies after
+// the section; in vanilla the script's next call waits for the next frame's message slice and sees it. So once a
+// stack runs a native that may write (any native but PIN's reads, waits and registrations and kPure) it is marked
+// until the posted work is applied, and its PIN-marked reads and writes queue meanwhile, as in vanilla. NativeCall
+// marks it when the native runs, whichever way it got there (inline, queued for the object's lock or the callable
+// test, suspended in the slice, a loaded save's re-queued stack).
+// Entries are keyed by Stack* (rbx at 0144E988); a slot whose mark expired is free. A reused Stack* meets at most an
+// old mark: one extra queued call. Reads of another script's pending write stay one frame early, as an order vanilla
+// also gives two scripts.
+struct LedgerMark { uintptr_t stack; LONG until; };
+LedgerMark g_ledger[16384];
+SRWLOCK g_ledgerLock = SRWLOCK_INIT;
+// The stack's mark is raised to until (0: only read); returns whether it was marked before. A full probe window
+// stops PIN's marks (fail safe: every call queues as in vanilla).
+bool Ledger(uintptr_t stack, LONG until) {
+    const LONG epoch = g_epoch;
+    const size_t h = static_cast<size_t>((stack >> 4) * 0x9E3779B97F4A7C15ull >> 50);
+    AcquireSRWLockExclusive(&g_ledgerLock);
+    LedgerMark* at = nullptr;
+    LedgerMark* free = nullptr;
+    for (size_t i = 0; i < 16 && !at; ++i) {
+        LedgerMark& m = g_ledger[(h + i) & 16383];
+        if (m.stack == stack) at = &m;
+        else if (!free && (!m.stack || m.until < epoch)) free = &m;
+    }
+    const bool marked = at && at->until >= epoch;
+    if (at && until > at->until) at->until = until;
+    else if (!at && until && free) *free = {stack, until};
+    ReleaseSRWLockExclusive(&g_ledgerLock);
+    if (until && !at && !free) return Stop("order ledger full"), true;
+    return marked;
+}
+
+// AttemptFunctionCall's call of the function itself (0144EAF6, call [rax+0x78], IFunction::Call), on every path a
+// native runs: inline on a tasklet, the message slice, and a call the slice suspended and the resume share runs later
+// (0144F8A0). A native that may write marks its stack: inline in the section for this epoch (Job_Post_process applies
+// it before the next), anywhere else through the next epoch.
+using Call = int (*)(uintptr_t, uintptr_t*, void*, void*, uint8_t);
+int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t tasklet) {
+    if (g_ready && Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) != g_exe + 0x14796D0) {  // not a script function
+        const uint8_t kind = KindOf(fn);
+        if (kind == kOther || kind == kWrite) Ledger(*stack, g_epoch + !g_inSection);
+    }
+    return reinterpret_cast<Call>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x78))(fn, stack, logger, vm, tasklet);
+}
+// 0144EAF2 lea rdx,[rbp-0x80] (the stack's smart pointer) and 0144EAF6 call [rax+0x78] become a call to a stub that
+// repeats the lea and jumps to NativeCall (the fifth argument stays at [rsp+0x28]); two nops pad to 0144EAF9.
+// Patched at plugin load, before any script runs (the 7 bytes span two qwords).
+bool HookNativeCall() {
+    static const uint8_t game[7] = {0x48, 0x8D, 0x55, 0x80, 0xFF, 0x50, 0x78};
+    uint8_t* c = reinterpret_cast<uint8_t*>(g_exe + 0x144EAF2);
+    uint8_t* stub;
+    if (memcmp(c, game, 7) || !(stub = Stub())) return false;
+    memcpy(stub, game, 4);
+    AbsJump(stub + 4, reinterpret_cast<uintptr_t>(&NativeCall));
+    uint8_t p[7] = {0xE8, 0, 0, 0, 0, 0x90, 0x90};
+    const int32_t rel = static_cast<int32_t>(stub - (c + 5));
+    memcpy(p + 1, &rel, 4);
+    DWORD old;
+    VirtualProtect(c, 7, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(c, p, 7);
+    VirtualProtect(c, 7, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), c, 7);
+    return true;
+}
+bool g_callHooked = false;
+
+// At the tasklet call's callable test 0144E990 (IFunction slot 0x98, CanBeCalledFromTasklets), for every native or
+// script function a tasklet calls. A PIN-marked native runs inline only in the section, while the update does not
+// hold vm+0x9384 on another thread (an overlap also turns every PIN mark off for the session), and while its stack has
+// no write pending; else it queues (the vanilla path). NativeCall records the writes.
+bool Check(uintptr_t fn, uintptr_t stack) {
+    const bool r = reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98))(fn);
+    if (!g_ready || g_stopped || !r) return r;
+    // ScriptFunction::CanBeCalledFromTasklets 014796D0 (mov al,1): a script function, whose natives are checked
+    // one by one.
+    if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) == g_exe + 0x14796D0) return true;
+    const uint8_t kind = KindOf(fn);
+    if (kind == kPureKind) return true;
+    if (kind == kOther) return true;
+    if (!g_inSection) return false;
+    if (const int v = UpdateBeside()) {
+        if (v == 1) InterlockedIncrement64(&g_frozen);
+        else InterlockedIncrement64(&g_overlap), Stop("overlap: the VM update ran beside a tasklet call");
+        return false;
+    }
+    if (kind == kNeutral) return true;
+    if (Ledger(stack, 0)) return InterlockedIncrement64(&g_ordered), false;
+    return true;
+}
+
+// The call 0144E990 goes to Check through a stub that also passes the stack (rbx, AttemptCall's second parameter,
+// kept from 0144E3A8) in rdx; the nop after the call keeps its 6 bytes.
 bool InstallCheck() {
     static const uint8_t b0[8] = {0x48, 0x8B, 0x4C, 0x24, 0x50, 0x48, 0x8B, 0x01},  // 0144E988: rcx = fn, rax = vtable
         b[8] = {0xFF, 0x90, 0x98, 0x00, 0x00, 0x00, 0x84, 0xC0};                      // 0144E990: call [rax+0x98]
@@ -656,12 +727,13 @@ bool InstallCheck() {
     if (memcmp(reinterpret_cast<void*>(g_exe + 0x144E988), b0, 8) || memcmp(reinterpret_cast<void*>(g_exe + 0x144E990), b, 8) ||
         !(sb = Stub()))
         return false;
-    AbsJump(sb, reinterpret_cast<uintptr_t>(&Check));
+    memcpy(sb, "\x48\x8B\xD3", 3);  // mov rdx,rbx
+    AbsJump(sb + 3, reinterpret_cast<uintptr_t>(&Check));
     uint8_t pb[8] = {0xE8, 0, 0, 0, 0, 0x90, 0x84, 0xC0};
     const int32_t rb = static_cast<int32_t>(reinterpret_cast<intptr_t>(sb) - static_cast<intptr_t>(g_exe + 0x144E995));
     memcpy(pb + 1, &rb, 4);
     Store8(0x144E990, pb);
-    Line("overlap check installed (0144E990)");
+    Line("overlap check and order ledger installed (0144E990)");
     return true;
 }
 
@@ -693,7 +765,7 @@ bool GuardKeywordData() {
 // --- the mark recorder; WritersAB (measuring): the new marks flipped in one launch -----------------------------------
 // While Install marks, a stub at 01446280's call of the IFunction's slot +0xA0 (01446483, call [rax+0xA0]; a call site
 // only slot 25 uses, and it also sees SKSE's natives, whose own slot +0xA0 never reaches the game's 0143DBF0) records
-// each IFunction marked: all go to g_marked (the overlap check), and with WritersAB kWriters, kGuarded, kRegister from
+// each IFunction marked: all go to g_kinds (the check), and with WritersAB kWriters, kGuarded, kRegister from
 // kRegisterAB and kFunctors also to g_abFns. Then the game's
 // bytes return and a thread stores those functions' callable byte +0x41 (read at 0144E990) every s seconds, logging
 // writers=<0|1> qpc= time=. A store races one call's choice between inline and queued, both safe; slot 25 is never
@@ -760,11 +832,14 @@ void Install() {
     if (pt) Line("Papyrus Tweaks' native speed-up at 0144E98D: FastMode off, tasklet marks left to it");
     // FastMode: PIN's own fast mode, every Tasklet* switch; off beside Papyrus Tweaks' (one fast mode at a time).
     // Marks only with the recorder (Capture) and the overlap check (InstallCheck) in place.
-    const bool asked = !pt && on("FastMode", 1), recorder = asked && Capture(true), fast = recorder && InstallCheck();
+    // Marks also need the section flag (RoundsJob in the job slot, swapped at load).
+    const bool job = Read<uintptr_t>(g_exe + 0x2011A90) == reinterpret_cast<uintptr_t>(&RoundsJob);
+    const bool asked = !pt && on("FastMode", 1), recorder = asked && job && g_callHooked && Capture(true),
+               fast = recorder && InstallCheck();
     if (recorder && !fast) Capture(false);
     if (asked && !fast)
-        Line("FastMode: off, no mark recorder or overlap check (01446483 or 0144E988/0144E990 is not the game's code, "
-             "or no stub page)");
+        Line("FastMode: off, no VM update job, call hook, mark recorder or overlap check (02011A90, 0144EAF2, 01446483 "
+             "or 0144E988/0144E990 is not the game's, or no stub page)");
     const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
                actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
                functors = fast && on("TaskletFunctors", 1), writers = fast && on("TaskletWriters", 1),
@@ -782,29 +857,37 @@ void Install() {
     if (!noDumps) InstallDumpCap(Ini("DumpStackCap", 500));
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     const UINT ab = Ini("WritersAB", 0);
-    const auto mark = [&](const auto& table, bool callable, size_t abFrom = SIZE_MAX) {  // rows from abFrom: WritersAB
+    // Two passes: the first records each row's function and kind with the row marked false (queued, the safe state;
+    // kPure rows stay true), so the check knows every kind before the second pass marks a row callable.
+    const auto mark = [&](const auto& table, uint8_t kind, bool callable, size_t abFrom = SIZE_MAX) {  // abFrom: WritersAB
         for (size_t i = 0; i < std::size(table); ++i) {
             g_setFn = 0;
-            reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], callable);
-            if (callable && g_setFn && g_markedCount < static_cast<LONG>(std::size(g_marked))) {
-                g_marked[g_markedCount] = g_setFn;
-                InterlockedIncrement(&g_markedCount);
-            }
-            if (ab && i >= abFrom && g_setFn && g_abCount < static_cast<int>(std::size(g_abFns)))
-                g_abFns[g_abCount++] = g_setFn;
+            reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], callable || kind == kPureKind);
+            if (callable || !g_setFn || kind == kOther) continue;  // kOther: kSerial, unmarked for good
+            AddKind(g_setFn, kind);
+            if (ab && i >= abFrom && g_abCount < static_cast<int>(std::size(g_abFns))) g_abFns[g_abCount++] = g_setFn;
         }
-        (callable ? g_marks : g_unmarks) += static_cast<int>(std::size(table));
+        if (callable) g_marks += static_cast<int>(std::size(table));
     };
-    if (actorReads) mark(kSerial, false), mark(kActorReads, true);  // writers first
-    if (tasklets) mark(kTasklet, true);
-    if (registrations) mark(kRegister, true, kRegisterAB);
-    if (latent) mark(kLatent, true);
-    if (functors) mark(kFunctors, true, 0);
-    if (writers) mark(kWriters, true, 0);
-    if (writers && GuardKeywordData()) mark(kGuarded, true, 0);
-    else if (writers) Line("Location.SetKeywordData: left queued, 009FF8B1 is not the game's jump to 00294F80");
-    if (cheapReads) mark(kCheapReads, true);
-    if (parity) mark(kParity, true);
+    const bool keyword = writers && GuardKeywordData();
+    if (writers && !keyword) Line("Location.SetKeywordData: left queued, 009FF8B1 is not the game's jump to 00294F80");
+    if (actorReads) mark(kSerial, kOther, false), g_unmarks += static_cast<int>(std::size(kSerial));
+    const auto each = [&](bool callable) {
+        if (fast) mark(kPure, kPureKind, callable);
+        if (actorReads) mark(kActorReads, kRead, callable);
+        if (tasklets) mark(kTasklet, kRead, callable);
+        if (registrations) mark(kRegister, kNeutral, callable, kRegisterAB);
+        if (latent) mark(kLatent, kNeutral, callable);
+        if (functors) mark(kFunctors, kWrite, callable, 0);
+        if (writers) mark(kWriters, kWrite, callable, 0);
+        if (keyword) mark(kGuarded, kWrite, callable, 0);
+        if (cheapReads) mark(kCheapReads, kRead, callable);
+        if (parity) mark(kParity, kRead, callable);
+    };
+    each(false);
+    g_ready = true;
+    each(true);
+    if (fast) g_marks -= static_cast<int>(std::size(kPure));
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
     if (fast) Capture(false);
     if (ab && !fast) Line("WritersAB: skipped with FastMode off");
@@ -826,10 +909,6 @@ void Install() {
     else if (vt[4] != g_exe + 0x1444210) Line("rollover off: slot 4 is not the game's VM::Update (an earlier swap)");
     else Line("rollover: slot 4 %s", Swap(vt, 4, reinterpret_cast<void*>(&RolloverUpdate), prev)
                                          ? "swapped" : "changed while swapping, not swapped");
-    const UINT rounds = Ini("ExtraRounds", 1);  // set after g_msPerTick, which RoundsJob reads
-    const bool swapped = Read<uintptr_t>(g_exe + 0x2011A90) == reinterpret_cast<uintptr_t>(&RoundsJob);
-    InterlockedExchange(&g_rounds, fast && swapped ? (rounds > 3 ? 3 : static_cast<LONG>(rounds)) : 0);
-    Line("ExtraRounds=%ld", g_rounds);
     if (const HANDLE t = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr)) CloseHandle(t);
 }
 
@@ -855,7 +934,7 @@ struct VersionData {
     uint32_t versionIndependenceEx, versionIndependence, compatibleVersions[16], seVersionRequired;
 };
 __declspec(dllexport) VersionData SKSEPlugin_Version = {
-    1, 6u << 16, "PapyrusImprovementsNG", "", "", 1, 0, {(1u << 24) | (6u << 16) | (1170u << 4)}, 0};
+    1, 7u << 16, "PapyrusImprovementsNG", "", "", 1, 0, {(1u << 24) | (6u << 16) | (1170u << 4)}, 0};
 
 struct SKSEInterface {
     uint32_t skseVersion, runtimeVersion, editorVersion, isEditor;
@@ -893,18 +972,18 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         g_log = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     if (skse->runtimeVersion != SKSEPlugin_Version.compatibleVersions[0]) {
-        Line("Papyrus Improvements NG 0.6.0: runtime %08X is not 1.6.1170, nothing installed", skse->runtimeVersion);
+        Line("Papyrus Improvements NG 0.7.0: runtime %08X is not 1.6.1170, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Papyrus Improvements NG 0.6.0 for Skyrim SE 1.6.1170");
-    // ExtraRounds: swapped here, before WinMain copies the job table slot into its job list; Install arms it.
-    const UINT rounds = Ini("ExtraRounds", 1);
+    Line("Papyrus Improvements NG 0.7.0 for Skyrim SE 1.6.1170");
+    // The VM update job: swapped here, before WinMain copies the job table slot into its job list, for the section
+    // flag.
     auto* slot = reinterpret_cast<uintptr_t*>(g_exe + 0x2011A90);
     uintptr_t prev = 0;
     g_job = reinterpret_cast<Job>(g_exe + 0x6D2CD0);
-    if (!rounds) Line("ExtraRounds=0: the VM update job left as it is");
-    else if (*slot != g_exe + 0x6D2CD0) Line("ExtraRounds off: the job slot 02011A90 is not the game's VM update job");
-    else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("ExtraRounds off: the job slot changed");
+    if (*slot != g_exe + 0x6D2CD0) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
+    else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
+    if (!(g_callHooked = HookNativeCall())) Line("0144EAF2 is not AttemptFunctionCall's native call: FastMode off");
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {

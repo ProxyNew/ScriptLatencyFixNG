@@ -2,7 +2,24 @@
 
 ## Unreleased
 
-Defaults: FastMode on, every Tasklet* switch on (TaskletFunctors since pvm-08a and pvm-08b), ExtraRounds 1, Rollover on, NoStackDumps on, ErrorSkipFormat on, ErrorRepeatCap 10,
+- 0.7.0. A script now always sees its own earlier changes. Many game functions only hand their change to the game,
+  which applies it after the script update; a function moved to run at once could read the old state (IsInFaction
+  after the script's own AddToFaction, IsDead after Kill, HasMagicEffectWithKeyword after RemoveSpell, IsStopping
+  after Stop). Now, once a script calls any function that may change game data, its moved reads and writes wait for
+  the next slice until the game has applied the change, as in the unmodded game. A call the slice runs (also one a
+  loaded save queued) counts from the frame it runs in. The log line `ordered=` counts the calls this sent to the slice.
+- The moved functions run at once only in the engine's script update. The engine also resumes scripts in two later
+  passes (beside the render, and after it), where they now wait as in the unmodded game.
+- GetActorValue, GetActorValuePercentage and GetActorValueMax wait again: reading a cached actor value refreshes the
+  cache without a lock, and the armor rating reads 0 while it is rebuilt. GetDistance waits again: the game moves
+  projectiles during the script update.
+- ExtraRounds removed: its extra rounds ran calls queued after a script's own change in the same frame, before the
+  game applied the change (a RemoveSpell, then HasMagicEffectWithKeyword still true; a DisableNoWait, then Is3DLoaded
+  still true), an order the unmodded game never gives. With it off, the write-then-read test passes every case the
+  unmodded game passes (job pvm-14c); with it on, two fail in every round (pvm-14b).
+- The VM update job is always swapped; FastMode needs it.
+
+Defaults: FastMode on, every Tasklet* switch on (TaskletFunctors since pvm-08a and pvm-08b), Rollover on, NoStackDumps on, ErrorSkipFormat on, ErrorRepeatCap 10,
 OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
 
 - 0.6.0. SharedReads removed: a shared read could see an object's own script between two of its own calls (Health
