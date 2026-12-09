@@ -151,7 +151,8 @@ constexpr const char* kWriters[][2] = {
 // grows the array at Location+0xD0 with no lock. One form can carry two Location script objects (Bind 01449150 does
 // not check for one of the same type) and run locks are per object, so two tasklets could grow it at once; the guard
 // takes one lock around it. Its readers (GetKeywordData, conditions) run outside the tasklet pass or queued, and the
-// message slice never overlaps a tasklet (probe overlap=0, pvm-09).
+// message slice never overlaps a tasklet (probe overlap=0, pvm-09). Not proven [l]: conditions on the loader threads
+// (00DFE5F0, 0018F810) reading +0xD0 beside it, a race the queued call already had.
 constexpr const char* kGuarded[][2] = {{"Location", "SetKeywordData"}};
 // Reads of one aligned field, a parent chain or a getter of the same kind (a value being changed is read whole, at
 // worst a frame old), writing nothing: Location.IsChild (+0x48 chain), Weather.GetClassification (+0x66F),
@@ -745,11 +746,12 @@ bool GuardKeywordData() {
 }
 
 // --- WritersAB (measuring): the new marks flipped in one launch ------------------------------------------------------
-// While Install marks, a stub on NativeFunctionBase::SetCallableFromTasklets (0143DBF0, the IFunction slot +0xA0 that
-// 01446280 calls) records each IFunction it sets; kWriters, kRegister from kRegisterAB and kFunctors keep theirs. Then
-// the game's bytes return and a thread stores those functions' callable byte +0x41 (CanBeCalledFromTasklets 0143DBE0,
-// called at 0144E990) every s seconds, logging writers=<0|1> qpc= time=. A store races one call's choice between inline
-// and queued, both safe; slot 25 is never called again.
+// While Install marks, a stub at 01446280's call of the IFunction's slot +0xA0 (01446483, call [rax+0xA0]; a call site
+// only slot 25 uses, and it also sees SKSE's natives, whose own slot +0xA0 never reaches the game's 0143DBF0) records
+// each IFunction marked; kWriters, kGuarded, kRegister from kRegisterAB and kFunctors keep theirs. Then the game's
+// bytes return and a thread stores those functions' callable byte +0x41 (read at 0144E990) every s seconds, logging
+// writers=<0|1> qpc= time=. A store races one call's choice between inline and queued, both safe; slot 25 is never
+// called again. The first arm is WritersABOnFirst's.
 volatile uintptr_t g_setFn = 0;
 uintptr_t g_abFns[64];
 int g_abCount = 0;
@@ -770,20 +772,26 @@ DWORD WINAPI WritersLoop(void* s) {
         SetWriters(!g_writers);
     }
 }
-// on: the stub in place (false when 0143DBF0 is not the game's code or no stub page); else the game's bytes back.
+// on: the stub in place (false when 01446483 is not the game's call or no stub page); else the game's bytes back. The
+// 6-byte call spans two qwords; only Install's thread runs 01446280 while the stub is in, so two stores serve.
 bool Capture(bool on) {
-    static const uint8_t game[8] = {0x88, 0x51, 0x41, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC};  // mov [rcx+0x41],dl; ret
-    if (!on) return Store8(0x143DBF0, game), true;
+    static const uint8_t game[16] = {0x07, 0x00, 0x00, 0xFF, 0x90, 0xA0, 0x00, 0x00,   // 01446480: ..., call [rax+0xA0]
+                                     0x00, 0xEB, 0x5E, 0x48, 0x8B, 0x05, 0x16, 0x3C};  // 01446488: ..., jmp, mov rax,[rip+]
+    if (!on) return Store8(0x1446480, game), Store8(0x1446488, game + 8), true;
     uint8_t* s = nullptr;
-    if (memcmp(reinterpret_cast<void*>(g_exe + 0x143DBF0), game, 8) || !(s = Stub())) return false;
+    if (memcmp(reinterpret_cast<void*>(g_exe + 0x1446480), game, 16) || !(s = Stub())) return false;
     const uintptr_t at = reinterpret_cast<uintptr_t>(&g_setFn);
-    memcpy(s, "\x88\x51\x41\x48\xB8", 5);  // mov [rcx+0x41],dl; mov rax,&g_setFn
-    memcpy(s + 5, &at, 8);
-    memcpy(s + 13, "\x48\x89\x08\xC3", 4);  // mov [rax],rcx; ret
-    uint8_t p[8] = {0xE9, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC};
-    const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(s) - static_cast<intptr_t>(g_exe + 0x143DBF5));
-    memcpy(p + 1, &r, 4);
-    Store8(0x143DBF0, p);
+    memcpy(s, "\x49\xBB", 2);  // mov r11,&g_setFn (r11 is free at a call)
+    memcpy(s + 2, &at, 8);
+    memcpy(s + 10, "\x49\x89\x0B\xFF\xA0\xA0\x00\x00\x00", 9);  // mov [r11],rcx; jmp [rax+0xA0]
+    uint8_t p[16];
+    memcpy(p, game, 16);
+    const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(s) - static_cast<intptr_t>(g_exe + 0x1446488));
+    p[3] = 0xE8;  // call stub; the callee returns to the nop at 01446488
+    memcpy(p + 4, &r, 4);
+    p[8] = 0x90;
+    Store8(0x1446480, p);
+    Store8(0x1446488, p + 8);
     return true;
 }
 
@@ -844,7 +852,7 @@ void Install() {
     if (cheapReads) mark(kCheapReads, true);
     if (parity) mark(kParity, true);
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
-    if (ab && !capture) Line("WritersAB: skipped, 0143DBF0 is not the game's code or no stub page");
+    if (ab && !capture) Line("WritersAB: skipped, 01446483 is not the game's call or no stub page");
     if (capture) {
         Capture(false);
         SetWriters(Ini("WritersABOnFirst", 0) ? 1 : 0);
