@@ -18,15 +18,14 @@ ErrorRepeatCap defaults to 10, ExtraRounds to 1, DumpStackCap to 500, and one si
   their tasklets), each on the game's own thread and lock and skipped while a save or load freezes the VM. Each round
   may spend up to one more script budget (fUpdateBudgetMS) in that frame.
 - `TaskletNatives`: a few read-only functions (Game.GetPlayer, Utility.GetCurrentRealTime, Weather.GetCurrentWeather,
-  ObjectReference.Is3DLoaded, GetDistance, GetPositionX/Y/Z, Quest.IsStageDone, GetCurrentStageID, IsRunning,
+  ObjectReference.Is3DLoaded, GetPositionX/Y/Z, Quest.IsStageDone, GetCurrentStageID, IsRunning,
   IsCompleted, Utility.RandomFloat, RandomInt, GetCurrentGameTime, Actor.IsDead, IsWeaponDrawn, GetCombatTarget,
   ObjectReference.GetCurrentLocation, GetLinkedRef, GetAngleX/Y/Z, Quest.IsStopping) run straight away instead of
   waiting for a later slice.
 - `TaskletRegistrations`: RegisterForSingleUpdate, RegisterForUpdate, RegisterForUpdateGameTime, UnregisterForUpdate and
   UnregisterForUpdateGameTime on effects and forms register or unregister at once, as on aliases. It has its own
   switch: TaskletNatives=0, which in 0.4.0 left every function waiting, no longer turns this off.
-- `TaskletActorReads`: nine actor and inventory reads (Actor.IsInCombat, GetActorValue, GetActorValuePercentage,
-  IsInFaction, GetFactionRank, IsSneaking, ObjectReference.GetItemCount, Form.HasKeyword,
+- `TaskletActorReads`: seven actor and inventory reads (Actor.IsInCombat, IsInFaction, GetFactionRank, IsSneaking, ObjectReference.GetItemCount, Form.HasKeyword,
   FormList.GetAt) run at once; ReferenceAlias.ForceRefTo, Clear and FormList.AddForms then wait a slice, so nothing
   writes that data during a read.
 - `TaskletLatent`: Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and effects
@@ -42,10 +41,15 @@ ErrorRepeatCap defaults to 10, ExtraRounds to 1, DumpStackCap to 500, and one si
   Actor.IsCommandedActor, GetSleepState, ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation,
   Package.GetTemplate, Cell.IsInterior) run at once. Most read one stored value; GetWorldSpace and GetEditorLocation
   look the cell and its location up the way GetCurrentLocation does.
-- `TaskletParity`: eleven reads Papyrus Tweaks' fast mode also runs at once (Cell.IsAttached,
-  ObjectReference.GetBaseObject, FormList.GetSize, HasForm, Actor.IsEquipped, GetActorValueMax, GetEquippedWeapon,
+- `TaskletParity`: ten reads Papyrus Tweaks' fast mode also runs at once (Cell.IsAttached,
+  ObjectReference.GetBaseObject, FormList.GetSize, HasForm, Actor.IsEquipped, GetEquippedWeapon,
   HasMagicEffectWithKeyword, Game.FindClosestActor, FindClosestReferenceOfAnyTypeInList,
   FindRandomReferenceOfAnyTypeInList) run at once. It needs TaskletActorReads, whose guard keeps their writers waiting.
+- Every function above runs at once only during the engine's script update, never in the two later passes where the
+  engine also resumes scripts (beside the render and after it), and never right after the same script changed
+  something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
+  the unmodded game, so a script always sees its own changes. Just after a save loads, every function waits until no
+  call is left queued from the save.
 - `FastMode`: Papyrus Improvements NG's own fast mode, the switch over every `Tasklet*` switch and ExtraRounds (each
   keeps its own setting). FastMode=0 leaves every function on the game's route; Rollover, NoStackDumps and the error
   switches stay.
