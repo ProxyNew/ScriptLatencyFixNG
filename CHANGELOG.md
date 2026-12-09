@@ -10,6 +10,10 @@ OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
   Utility.SetINIFloat (one aligned store to a setting the load built) and Actor.RemoveSpell run at once. RemoveSpell
   only queues task 0x5d: its push (00650340 to 0064FF30) always returns 1, and the flag of the inline branch is cleared
   only at a reload (001B9AB0) and after the main loop (00641C60), never inside the script update.
+- TaskletWriters also covers SKSE's Form.SetWeight (one aligned float store) and Location.SetKeywordData, whose
+  unlocked array growth (00294F80) now runs under the plugin's lock: its tail jump at 009FF8B1 goes through a stub.
+  TaskletCheapReads adds SKSE's Form.GetWeight; TaskletFunctors adds RemoveItem and MoveToMyEditorLocation, which only
+  look up handles and read fields the marked reads already read before queueing their functor.
 - TaskletRegistrations also covers RegisterForUpdate, RegisterForUpdateGameTime, UnregisterForUpdate and
   UnregisterForUpdateGameTime on forms and effects (the update lists under the VM's lock vm+0x714, as the game's
   marked Alias twins).

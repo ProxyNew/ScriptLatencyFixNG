@@ -31,12 +31,14 @@ to 1, DumpStackCap to 500), and one size (LogQueueKB).
   writes that data during a read.
 - `TaskletLatent`: Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and effects
   start their wait or registration at once instead of a slice later, as the game's own Enable does.
-- `TaskletFunctors` (off): ObjectReference.MoveTo, SetPosition and SetAngle hand their change to the game at once
+- `TaskletFunctors` (off): ObjectReference.MoveTo, SetPosition, SetAngle, RemoveItem and MoveToMyEditorLocation
+  hand their change to the game at once
   instead of waiting a slice; the game applies it at the same point as before (after the frame's render).
-- `TaskletWriters`: three writers that change game data only under the game's own lock or queue
-  (ObjectReference.BlockActivation, Utility.SetINIFloat, Actor.RemoveSpell) run at once instead of waiting a slice.
-  RemoveSpell still only queues the removal, which the game applies where it did before.
-- `TaskletCheapReads`: nine reads that write nothing (Location.IsChild, Weather.GetClassification,
+- `TaskletWriters`: writers that change game data only under a lock, the game's queue or one aligned store
+  (ObjectReference.BlockActivation, Utility.SetINIFloat, Actor.RemoveSpell, SKSE's Form.SetWeight, and
+  Location.SetKeywordData under the plugin's own lock) run at once instead of waiting a slice. RemoveSpell still only
+  queues the removal, which the game applies where it did before.
+- `TaskletCheapReads`: ten reads that write nothing (Location.IsChild, Weather.GetClassification, SKSE's Form.GetWeight,
   Actor.IsCommandedActor, GetSleepState, ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation,
   Package.GetTemplate, Cell.IsInterior) run at once. Most read one stored value; GetWorldSpace and GetEditorLocation
   look the cell and its location up the way GetCurrentLocation does.
@@ -126,8 +128,8 @@ log (beside the DLL when that folder is missing): what was installed, then one c
   running during such a read, the lever turns itself off for the session and logs it (overlap); while a save freezes
   the scripts, a read waits as before (frozen). A main-thread native that starts after the check is not seen. A save
   freeze that ends between the check's two reads looks like an overlap and turns the lever off for that session.
-- TaskletRegistrations and TaskletWriters: an update registration, an activation block, an ini value or a spell removal
-  may take effect one frame earlier than before, so its order against another script's queued call may change.
+- TaskletRegistrations and TaskletWriters: an update registration, an activation block, an ini value, a spell removal, a
+  weight or a location's keyword data may take effect one frame earlier than before, so its order against another script's queued call may change.
 - OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
 
 ## Build

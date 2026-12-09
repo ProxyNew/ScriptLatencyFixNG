@@ -126,11 +126,15 @@ constexpr const char* kActorReads[][2] = {{"Actor", "IsInCombat"}, {"Actor", "Ge
                                           {"Actor", "IsSneaking"},
                                           {"ObjectReference", "GetItemCount"}, {"Form", "HasKeyword"}, {"FormList", "GetAt"}};
 // Writers that only check the reference and hand the change on, as the game's own marked AddItem and Enable do: MoveTo,
-// SetPosition and SetAngle queue their functor through QueuePostRenderCall and return latent. RemoveSpell queues a
+// SetPosition and SetAngle queue their functor through QueuePostRenderCall and return latent; so do RemoveItem
+// (00A2F890: two handle lookups and the item's form ID +0x14 first, never ExtraContainerChanges) and
+// MoveToMyEditorLocation (00A2DEB0: CanBeMoved 002E0E30 reads base +0x40 and the player's dead flag, as the marked
+// GetBaseObject and IsDead do; the editor-location walk is inside the functor). RemoveSpell queues a
 // task, not a functor: kWriters. Not MoveToNode: it walks the target's 3D (vfunc +0x380, then +0x150 by name) holding
 // no reference, which a tasklet could read while the 3D is released.
 constexpr const char* kFunctors[][2] = {{"ObjectReference", "MoveTo"}, {"ObjectReference", "SetPosition"},
-                                        {"ObjectReference", "SetAngle"}};
+                                        {"ObjectReference", "SetAngle"}, {"ObjectReference", "RemoveItem"},
+                                        {"ObjectReference", "MoveToMyEditorLocation"}};
 // Writers whose change goes through an engine lock or queue (TaskletWriters): two tasklets serialize there, and the
 // main thread's readers take the same lock or run the queued task where they ran it before. A race changes order only.
 constexpr const char* kWriters[][2] = {
@@ -140,7 +144,15 @@ constexpr const char* kWriters[][2] = {
     {"Utility", "SetINIFloat"},
     // 009E75F0: task 0x5d through 006595D0 and 00650340 (spin on queue+8) to 0064FF30, which always returns 1; the
     // inline branch's flag 020130B8 is cleared only by 001B9AB0 (reload) and 00641C60 (after the main loop)
-    {"Actor", "RemoveSpell"}};
+    {"Actor", "RemoveSpell"},
+    // SKSE (papyrus_Form): an RTTI cast to TESWeightForm, one aligned float store at +0x08, no AddChange
+    {"Form", "SetWeight"}};
+// With TaskletWriters and the guard below in place: Location.SetKeywordData (009FF8A0) tail-jumps to 00294F80, which
+// grows the array at Location+0xD0 with no lock. One form can carry two Location script objects (Bind 01449150 does
+// not check for one of the same type) and run locks are per object, so two tasklets could grow it at once; the guard
+// takes one lock around it. Its readers (GetKeywordData, conditions) run outside the tasklet pass or queued, and the
+// message slice never overlaps a tasklet (probe overlap=0, pvm-09).
+constexpr const char* kGuarded[][2] = {{"Location", "SetKeywordData"}};
 // Reads of one aligned field, a parent chain or a getter of the same kind (a value being changed is read whole, at
 // worst a frame old), writing nothing: Location.IsChild (+0x48 chain), Weather.GetClassification (+0x66F),
 // Actor.IsCommandedActor (+0x206), GetSleepState (+0xC8), ObjectReference.GetParentCell (+0x60), Package.GetTemplate,
@@ -148,6 +160,7 @@ constexpr const char* kWriters[][2] = {
 // non-actor 002ED660 walks the parent cell, its location and the worldspace location map with a locked extra-data read)
 // are not one stored value: they walk as the marked GetCurrentLocation does, so they add no new exposure.
 constexpr const char* kCheapReads[][2] = {{"Location", "IsChild"}, {"Weather", "GetClassification"},
+                                          {"Form", "GetWeight"},  // SKSE: an RTTI cast, one aligned float load at +0x08
                                           {"Actor", "IsCommandedActor"}, {"Actor", "GetSleepState"},
                                           {"ObjectReference", "GetParentCell"}, {"ObjectReference", "GetWorldSpace"},
                                           {"ObjectReference", "GetEditorLocation"}, {"Package", "GetTemplate"},
@@ -706,6 +719,31 @@ void InstallSharedReads(UINT ab) {
         CloseHandle(t);
 }
 
+// --- Keyword-data guard: one lock around 00294F80 for Location.SetKeywordData ---------------------------------------
+// The native's tail jump at 009FF8B1 (E9 rel32, only this native's path) goes to KeywordSet through a stub; the other
+// callers of 00294F80 are the console's SetKeywordDataFor* on the main thread outside the tasklet pass. The float
+// value arrives in xmm2 and KeywordSet's third parameter keeps it there.
+SRWLOCK g_kwLock = SRWLOCK_INIT;
+void KeywordSet(uintptr_t location, uintptr_t keyword, float value) {
+    AcquireSRWLockExclusive(&g_kwLock);
+    reinterpret_cast<void (*)(uintptr_t, uintptr_t, float)>(g_exe + 0x294F80)(location, keyword, value);
+    ReleaseSRWLockExclusive(&g_kwLock);
+}
+bool GuardKeywordData() {
+    uint8_t* f = reinterpret_cast<uint8_t*>(g_exe + 0x9FF8B0);  // C8 (end of mov rcx,r8), then E9 to 00294F80
+    int32_t rel;
+    memcpy(&rel, f + 2, 4);
+    uint8_t* stub;
+    if (f[1] != 0xE9 || f + 6 + rel != reinterpret_cast<uint8_t*>(g_exe + 0x294F80) || !(stub = Stub())) return false;
+    AbsJump(stub, reinterpret_cast<uintptr_t>(&KeywordSet));
+    uint8_t patch[8];
+    memcpy(patch, f, 8);
+    rel = static_cast<int32_t>(stub - (f + 6));
+    memcpy(patch + 2, &rel, 4);
+    Store8(0x9FF8B0, patch);
+    return true;
+}
+
 // --- WritersAB (measuring): the new marks flipped in one launch ------------------------------------------------------
 // While Install marks, a stub on NativeFunctionBase::SetCallableFromTasklets (0143DBF0, the IFunction slot +0xA0 that
 // 01446280 calls) records each IFunction it sets; kWriters, kRegister from kRegisterAB and kFunctors keep theirs. Then
@@ -801,6 +839,8 @@ void Install() {
     if (latent) mark(kLatent, true);
     if (functors) mark(kFunctors, true, 0);
     if (writers) mark(kWriters, true, 0);
+    if (writers && GuardKeywordData()) mark(kGuarded, true, 0);
+    else if (writers) Line("Location.SetKeywordData: left queued, 009FF8B1 is not the game's jump to 00294F80");
     if (cheapReads) mark(kCheapReads, true);
     if (parity) mark(kParity, true);
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
