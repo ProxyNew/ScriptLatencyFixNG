@@ -306,8 +306,10 @@ constexpr const char* kLockReads[][2] = {
 // Actor values: a cached value's getter refreshes a stale cache entry (float, then a dirty byte cleared) unlocked
 // (006B2230 > 007261D0 for AVs with info flag bit 18; 006B23A0 > 00726260, bit 19), and 007261A0 reads the float
 // before the byte, so a reader beside a refresh can take the stale float as current. Their invalidators 007260E0 and
-// 00726140 run only with the modifier writers (006B37D0, 006B2DE0, 006B31C0), which are frame-ordered; so an entry clean at the check stays clean through the
-// call, and a stale one queues. DamageResist (0x27, CalcArmorRating 00726940 stores 0 before the sum) and
+// 00726140 run with the modifier writers (006B37D0, 006B2DE0, 006B31C0); a cell loader's Enable (0029BA80 > 006637F0 >
+// 002EC2B0 > 006B31C0) can run them during the section, as beside the game's own queued getter (the message slice runs
+// in the same window, 009BFB00 l.292; AVRACE.md). PIN's own writers on other tasklets are held off by its lock (the
+// reads take it shared, the writers exclusive), so a stale entry queues and PIN adds no race the game lacks. DamageResist (0x27, CalcArmorRating 00726940 stores 0 before the sum) and
 // InventoryWeight (0x1F, an unlocked inventory walk storing a float) always queue, as does an unknown name.
 // GetDistance (00A2D0A0 > 002EDB90) combines both references' six position floats; during the section the main thread
 // moves pending projectiles (007EE3E0 > SetPosition 002EA960), so it runs inline only between plain references and
@@ -758,9 +760,9 @@ constexpr Row kFinal[] = {
     {"Actor", "EquipItem", kWrite, kPX, tEquip, 0, 0},
     {"Actor", "EquipShout", kWrite, kPX, tShoutEquip, 0, 0},
     {"Actor", "EvaluatePackage", kWrite, kPX, 0, 0, 0},
-    {"Actor", "GetActorValue", kRead, 0, tAvCur, pSpell, 0},
-    {"Actor", "GetActorValueMax", kRead, 0, tAvMax, pSpell, 0},
-    {"Actor", "GetActorValuePercentage", kRead, 0, tAvPct, pSpell, 0},
+    {"Actor", "GetActorValue", kRead, kPS, tAvCur, pSpell, 0},
+    {"Actor", "GetActorValueMax", kRead, kPS, tAvMax, pSpell, 0},
+    {"Actor", "GetActorValuePercentage", kRead, kPS, tAvPct, pSpell, 0},
     {"Actor", "GetBaseActorValue", kRead, 0, tAvBase, 0, 0},
     {"Actor", "GetBribeAmount", kRead, kPS, tBribe, pPerk|pPlayer, 0},
     {"Actor", "GetCombatState", kRead, 0, 0, pSelf|pKill|pCombat, 0},
@@ -788,7 +790,7 @@ constexpr Row kFinal[] = {
     {"Actor", "HasPerk", kRead, 0, 0, pPerk, 0},
     {"Actor", "HasSpell", kRead, kPS, tHasSpell, pSpell|pQuest, 0},
     {"Actor", "IsAlarmed", kRead, 0, 0, pSelf|pKill, 0},
-    {"Actor", "IsAllowedToFly", kRead, 0, tAvHealth, 0, 0},
+    {"Actor", "IsAllowedToFly", kRead, kPS, tAvHealth, 0, 0},
     {"Actor", "IsArrestingTarget", kRead, 0, 0, pSelf|pKill, 0},
     {"Actor", "IsBeingRidden", kRead, 0, 0, pKill|pKnock|pFunctor, 0},
     {"Actor", "IsBribed", kRead, kPX, 0, 0, 0},
@@ -811,7 +813,7 @@ constexpr Row kFinal[] = {
     {"Actor", "SetActorValue", kWrite, 0, tAvSet, 0, 0},
     {"Actor", "SetAllowFlying", kWrite, kPX, tTrue0, 0, 0},
     {"Actor", "SetAllowFlyingEx", kWrite, kPX, tTrue0, 0, 0},
-    {"Actor", "SetAlpha", kWrite, 0, tAlpha, 0, 0},
+    {"Actor", "SetAlpha", kWrite, kPS, tAlpha, 0, 0},
     {"Actor", "SetCrimeFaction", kWrite, kPX|kHigh, tNotPlayer, 0, 0},
     {"Actor", "SetCriticalStage", kWrite, kPX, tQueue, 0, 0},
     {"Actor", "SetDontMove", kWrite, kPX, tFalse0, 0, 0},
