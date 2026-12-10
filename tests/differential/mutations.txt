@@ -1,0 +1,17 @@
+Tests.cpp@Read<float>(args + 0x18) == 0.0f@Read<float>(args + 0x18) != 0.0f
+Tests.cpp@return reaction != 0;@return reaction > 0;
+Tests.cpp@none0 || IsNot(arg0(), 0x35)@none0 || IsNot(arg0(), 0x33)
+Tests.cpp@av >= 0xA4 || av == 0x1F@av >= 0xA4 || av == 0x1E
+FastMode.cpp@if (!neutral && Ledger(stack, 0))@if (Ledger(stack, 0))
+FastMode.cpp@{pModel, 0x55}@{pModel, 0x56}
+FastMode.cpp@k.row->kind != kPureKind && k.row->kind != kOther@k.row->kind != kPureKind && k.row->kind != kOther && k.row->kind != kNeutral
+FastMode.cpp@return g_epoch + !in;@return g_epoch + 1;
+FastMode.cpp@else if (!held && (r.kind != kOther || r.post))@else if (r.kind != kOther || r.post)
+FastMode.cpp@(r.kind != kOther || r.post & oVanilla)@(r.kind != kOther)
+FastMode.cpp@if (k.kind == kOther || k.kind == kWrite) Ledger@if (k.kind == kWrite) Ledger
+FastMode.cpp@extra = guard & kExtra && self ?@extra = guard & kExtra ?
+Patch.cpp@if (memcmp(g_ours[i].at, g_ours[i].b, g_ours[i].n))@if (false)
+Patch.cpp@fn, was) == was;@fn, was) != was;
+Levers.cpp@left < Read<float>(Addr(aRollFloor))@left > Read<float>(Addr(aRollFloor))
+Levers.cpp@Read<uint32_t>(logger + 0x30))@Read<uint32_t>(logger + 0x38))
+Plugin.cpp@if (m->type == 3 || m->type == 7) CheckOurs();@if (m->type == 3) CheckOurs();

@@ -1,4 +1,4 @@
-# Whirlwind Scripts - Script Lag Improvements
+# Script Latency Fix NG
 
 An SKSE plugin that makes Skyrim's Papyrus script engine waste less time under heavy script load. It changes how the
 engine schedules its own work; it does not change what any script does, and it stores nothing in saves.
@@ -9,12 +9,15 @@ Every switch is on by default.
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
-  17 ms. The patch is written only when the game's bytes are the expected ones, and the log says which.
+  17 ms. The patch is written only when the game's bytes are the expected ones, and the log says which. The dump is
+  diagnostics only: the engine freezes every script, prints their stacks to the Papyrus log and resumes them; nothing
+  else depends on it. Script authors who want the dump while debugging set `NoStackDumps=0`.
 - `Rollover`: the engine's message slice (latent functions returning to their scripts) also gets the frame time the
   engine's other script work left unused.
 - `FastMode`: game functions a script calls run at once on the script's own thread instead of waiting for the
   engine's next message slice. 492 functions, each decided by a full audit of the game's code and a second independent
-  review; 285 of them run at once only when their own checks pass, else they wait a slice as in the unmodded game. A
+  review (`natives.tsv` lists every function with the reason in one line). 187 of them run at once only when their
+  own checks pass, else they wait a slice as in the unmodded game; 188 run under a lock (285 have one or both). A
   check may test the arguments (a plain reference, loaded 3D, an item without an equip slot, a bool's value, a wait
   above 0), refuse while the game still has work queued that the function would read (a queued task for the same
   reference, a kill, a spell or perk change, a quest stop, a weather change, the player's teleport), or refuse while a
@@ -32,47 +35,48 @@ Every switch is on by default.
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
   something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
   the unmodded game, so a script always sees its own changes. FastMode=0 leaves every function on the game's route;
-  Rollover, NoStackDumps and the error switches stay.
+  Rollover, NoStackDumps and ErrorSkipFormat stay.
 - Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), FastMode is off and the log says so.
   Only one of the two fast modes runs at a time.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
   off and no log listener is registered). The error is still counted and posted, with an empty text.
 
 
-Every patch is written while the plugin loads or the data loads, before any game thread runs the patched code.
+Every patch is written while the plugins load or the data loads, before any game thread runs the patched code.
 
 ## Requirements
 
-- Skyrim Special Edition 1.6.640, 1.6.1170 or 1.7.104. On any other version it writes one log line and installs
-  nothing. Each function was checked against each version's own code; on 1.7.104, SKSE's Form.GetWeight and
-  SetWeight stay on the game's route.
+- Skyrim Special Edition 1.5.97, 1.6.640, 1.6.1170 or 1.7.104, or Skyrim VR 1.4.15. On any other version it writes one
+  log line and installs nothing. Each function was checked against each version's own code. On 1.7.104 and VR, SKSE's
+  Form.GetWeight and SetWeight stay on the game's route; on VR also Utility.SetINIFloat, SetINIBool, SetINIInt,
+  Game.FadeOutGame and QuitToMainMenu (VR adds main-thread work to them).
 - SKSE for that version. No Address Library or CommonLib needed.
 
 ## Install
 
-Copy `WhirlwindScripts.dll` into `Data/SKSE/Plugins`. To turn a switch off, put a `WhirlwindScripts.ini` beside it:
+Copy `ScriptLatencyFixNG.dll` into `Data/SKSE/Plugins`. To turn a switch off, put a `ScriptLatencyFixNG.ini` beside it:
 
 ```
-[WhirlwindScripts]
+[ScriptLatencyFixNG]
 NoStackDumps=1
 Rollover=1
 FastMode=1
 ErrorSkipFormat=1
 ```
 
-The log, `WhirlwindScripts.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
+The log, `ScriptLatencyFixNG.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
 log (beside the DLL when that folder is missing): what was installed, then one counts line a minute.
 
-## Renamed from LeanScripts
+## Renamed
 
-0.4.0 renames the plugin: `WhirlwindScripts.dll`, `WhirlwindScripts.ini` (section `[WhirlwindScripts]`) and
-`WhirlwindScripts.log`. Delete the old LeanScripts DLL, and rename your old ini file and section to keep your settings.
+The plugin was earlier released as LeanScripts. Delete an older LeanScripts DLL, and rename your old ini file and
+section to `ScriptLatencyFixNG.ini` and `[ScriptLatencyFixNG]` to keep your settings.
 
 ## Known limits
 
 - Rollover was measured against the unmodded game, not beside Papyrus Tweaks NG's fast mode.
-- 1.6.640 and 1.7.104 are checked against their game code, not in a running game. Skyrim 1.5.97 and VR are not
-  supported yet.
+- 1.6.1170 is tested in game under heavy and real script load, 1.5.97 and 1.6.640 with a short in-game run each;
+  1.7.104 and VR are checked against their game code only, not in a running game.
 - Quest stage and running checks may see another script's SetStage, Start or Stop one frame later; a script always sees its own.
 - A game function another plugin has already hooked is skipped, with a log line. No known mod hooks the ones used here.
 - Overlap check (with FastMode): every native the plugin marks rests on the game's script update never running beside a
@@ -80,22 +84,26 @@ log (beside the DLL when that folder is missing): what was installed, then one c
   (overlap); while a save freezes the scripts, that call waits as before (frozen). An update that starts after the
   check is not seen. A save freeze asked and cancelled within one frame while a script thread runs could look like an
   overlap and turn the plugin's marks off for that session (no known instance). If another plugin changed the mark recorder's
-  or the check's code (01446483, 0144E988/0144E990), FastMode is off.
+  or the check's code, FastMode is off.
 - FastMode: an update registration, an activation block, an ini value, a spell removal, a weight or a location's
   keyword data may take effect one frame earlier than before, so its order against another script's queued call may
   change.
-- FastMode is off, and the log says which, when the VM update job slot (02011A90), the native-call site (0144EAF2) or
-  the task-queue push (00659699), the mark recorder or the check (01446483, 0144E988/0144E990) is not the game's.
+- FastMode is off, and the log says which, when the VM update job slot, the native-call site, the task queue's push
+  slot, the mark recorder or the callable test is not the game's.
 - ErrorSkipFormat also applies to Debug.Trace and TraceStack lines, which take the same route.
 - A game or SKSE function another plugin has registered its own code for is left on the game's route, with a log line;
   one re-registered after the game's data has loaded is not seen.
-- Another plugin that writes at the native-call site (0144EAF2), the callable test (0144E990) or the task push
-  (00659699) after this plugin turns its marks off for the session, with the site in the log: a hook there cannot be
-  chained safely. The check runs when a save loads or a new game starts, so a write after that is seen at the next
+- Another plugin that writes at the native-call site or the callable test after this plugin turns its marks off for
+  the session, with the site in the log: a hook there cannot be chained safely. The check runs when a save loads or a new game starts, so a write after that is seen at the next
   load.
 - po3 Tweaks' fast RandomInt and RandomFloat mark the same two functions FastMode marks; with both, they follow
   this plugin's rules (at once only in the script update).
 - Papyrus Tweaks' `DisableFastMode()` is not read: no mod is known to call it.
+- FastMode runs game functions on script threads that the unmodded game runs on the main thread. Another plugin's
+  hook inside such a function that keeps its own state without a lock could crash there. None is known (Engine Fixes,
+  Papyrus Tweaks, po3 Tweaks, Custom Skills Framework, Actor Value Generator and its public add-ons were checked). If
+  a crash log shows another plugin's DLL on a thread that is not the main thread, try `FastMode=0` and report both
+  plugins.
 
 ## Build
 
@@ -105,7 +113,10 @@ Visual Studio 2022 with the C++ x64 tools, then:
 pwsh -NoProfile -File build.ps1
 ```
 
-The plugin lands in `build/WhirlwindScripts.dll`.
+The plugin lands in `build/ScriptLatencyFixNG.dll`.
+
+`tests/differential` runs the plugin's install and call paths on a fake game image for every version and compares
+two commits' traces (see its README); a refactor that changes no behaviour shows identical traces.
 
 ## License
 
