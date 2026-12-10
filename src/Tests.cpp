@@ -4,10 +4,13 @@
 
 namespace ws {
 namespace {
-uint8_t Type(uintptr_t form) { return form ? Read<uint8_t>(form + 0x1A) : 0; }  // the form type; 0x3E an actor
+uintptr_t Field(uintptr_t object, uint32_t at) { return object ? Read<uintptr_t>(object + at) : 0; }  // 0 for no object
+uint8_t Type(uintptr_t form) { return form ? Read<uint8_t>(form + 0x1A) : 0; }  // the form type; 0 for no form
+bool IsNot(uintptr_t form, uint8_t type) { return form && Type(form) != type; }
 bool Plain(uintptr_t form) { return Type(form) == 0x3D || Type(form) == 0x3E; }  // a reference or an actor
 // Is3DLoaded's own test: Get3D (vfunc +0x380, reads its own TLS and the loaded data) is non-null.
 bool Has3D(uintptr_t ref) { return ref && Call<uintptr_t>(Virtual(ref, 0x380), ref) != 0; }
+bool Plain3D(uintptr_t ref) { return Plain(ref) && Has3D(ref); }
 
 // Arg 0 names an actor value of an actor self (not InventoryWeight 0x1F or DamageResist 0x27, computed on read): the
 // value, else -1.
@@ -20,8 +23,7 @@ int AvArg(uintptr_t args, uintptr_t self) {
 uint32_t AvFlags(int av) { return Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(Addr(aAvInfo)) + 8 + av * 8) + 0x60); }
 // The actor's cache entries for av are clean or absent, so the getters store nothing (they rewrite a dirty one).
 bool AvClean(uintptr_t self, int av, uint8_t t) {  // t: tAvCur, tAvMax or tAvPct, the caches the getter reads
-    const uintptr_t process = Read<uintptr_t>(self + g_ver->off.process);
-    const uintptr_t caches = process ? Read<uintptr_t>(process + 0x50) : 0;
+    const uintptr_t caches = Field(Read<uintptr_t>(self + g_ver->off.process), 0x50);
     if (!caches) return true;  // the getters compute and store nothing
     const uint32_t flags = AvFlags(av);
     const auto stale = [&](int bit, At index, uintptr_t at) {  // the cache's flag bit, index table and entry array
@@ -95,11 +97,8 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     case tNotPlayer: return npc;
     case tCombat: return npc && Read<uintptr_t>(self + g_ver->off.combat);  // StopCombat's own test
     case t3D: return actor && Has3D(self);
-    case tSelf3D: return Plain(self) && Has3D(self);
-    case tArg03D: {
-        const uintptr_t a = arg0();
-        return Plain(a) && Has3D(a);
-    }
+    case tSelf3D: return Plain3D(self);
+    case tArg03D: return Plain3D(arg0());
     case tTrue0: return vt0 == 5 && Read<uint64_t>(args + 8) != 0;
     case tFalse0: return vt0 == 5 && Read<uint64_t>(args + 8) == 0;
     case tWaitPos: return vt0 == 4 && Read<float>(args + 8) > 0.0f;
@@ -108,10 +107,7 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     case tFactionSelf: return Type(self) == 0x0B;
     case tDistance: return n == 1 && Plain(self) && Plain(arg0());
     case tDependent: return Plain(self) && Type(arg0()) == 0x3D;  // no actor dependent: no ragdoll add
-    case tNotProj0: {  // Find*ReferenceOfType: the base not a projectile
-        const uintptr_t base = arg0();
-        return base && Type(base) != 0x33;
-    }
+    case tNotProj0: return IsNot(arg0(), 0x33);  // Find*ReferenceOfType: the base not a projectile
     case tAvSet: {  // no cache flag (bits 18, 19) and no update callback
         const int a = av(2);
         return a >= 0 && !(AvFlags(a) >> 18 & 3) && !Read<uintptr_t>(Addr(aAvDerived) + a * 8);
@@ -129,14 +125,9 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
         return npc && !Call<uintptr_t>(Addr(aRefraction), self + 0x70) && AvClean(self, 0x36, tAvCur);
     case tOutfit: return Type(self) == 0x2B && Read<uint32_t>(self + 0x14) >> 24 != 0xFF;  // not a temporary form
     case tShader: return Type(self) == 0x55 && !Read<uintptr_t>(self + 0x160);  // no ambient sound
-    case tSky: {  // the Sky exists and has a current weather (+0x48), so SetWeather does not force one
-        const uintptr_t sky = Read<uintptr_t>(Addr(aSky));
-        return sky && Read<uintptr_t>(sky + 0x48);
-    }
-    case tCellOwner: {  // loaded data with its encounter zone set
-        const uintptr_t loaded = Type(self) == 0x3C ? Read<uintptr_t>(self + g_ver->off.cellLoaded) : 0;
-        return loaded && Read<uintptr_t>(loaded + 0x160);
-    }
+    case tSky: return Field(Read<uintptr_t>(Addr(aSky)), 0x48) != 0;  // a current weather, so SetWeather forces none
+    case tCellOwner:  // a cell whose loaded data has its encounter zone
+        return Type(self) == 0x3C && Field(Read<uintptr_t>(self + g_ver->off.cellLoaded), 0x160);
     case tRefCell: {  // the player (pTeleport covers its move), or a parent cell (+0x60) whose zone is set
         if (!Plain(self)) return false;
         if (self == pc) return true;
@@ -162,20 +153,17 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     case tRemoveAll:  // a non-actor reference; the target None or a non-actor reference
         return Type(self) == 0x3D && (none0 || Type(arg0()) == 0x3D) && !HolderSinks(0x318) && !HolderSinks(0x10D8) &&
                !HolderSinks(0xD10) && !HolderSinks(0x630) && !Sinks(aInventoryEvents);
-    case tThird: {  // ThirdPersonState::Begin walks the player's 3D by name only while +0xA0 is null
-        const uintptr_t camera = Read<uintptr_t>(Addr(aCamera)), third = camera ? Read<uintptr_t>(camera + 0x100) : 0;
-        return third && Read<uintptr_t>(third + 0xA0);
-    }
+    case tThird:  // ThirdPersonState::Begin (the camera's +0x100) walks the player's 3D by name only while its +0xA0 is null
+        return Field(Field(Read<uintptr_t>(Addr(aCamera)), 0x100), 0xA0) != 0;
     case tFavor: return pc && AvClean(pc, 0x11, tAvCur);  // Speechcraft's cache clean
     case tBribe:
         return actor && pc && !perk(pc, 0x2E) && AvClean(self, 3, tAvCur) && AvClean(self, 0x11, tAvCur) && AvClean(pc, 0x11, tAvCur);
     case tRunning: return npc && !(Read<float>(self + g_ver->off.weight) < 0.0f);  // equipped weight computed
     case tLockBroken: return pc && !perk(pc, 0x10);
     case tTeachWord: {  // no foreign WordLearned sink; every shout holding the word already in the player's base list
-        const uintptr_t word = arg0(), data = Read<uintptr_t>(Addr(aDataHandler));
-        const uintptr_t base = pc ? Read<uintptr_t>(pc + 0x40) : 0, spells = base ? Read<uintptr_t>(base + 0xA8) : 0;
+        const uintptr_t word = arg0(), data = Read<uintptr_t>(Addr(aDataHandler)), spells = Field(Field(pc, 0x40), 0xA8);
         if (!word || !data || Sinks(aWordLearned)) return false;
-        const uintptr_t shouts = Read<uintptr_t>(data + 0xB38), known = spells ? Read<uintptr_t>(spells + 0x10) : 0;
+        const uintptr_t shouts = Read<uintptr_t>(data + 0xB38), known = Field(spells, 0x10);
         const uint32_t knownN = known ? Read<uint32_t>(spells + 0x20) : 0;
         for (uint32_t i = 0, c = shouts ? Read<uint32_t>(data + 0xB48) : 0; i < c; ++i) {
             const uintptr_t shout = Read<uintptr_t>(shouts + i * 8);
@@ -200,13 +188,11 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     }
     case tKill: {  // Kill, KillSilent: not bleeding out (life state 7) and no kill already pending (middleHigh +0x331)
         if (!actor || (Read<uint32_t>(self + g_ver->off.lifeState) & 0x1E00000) == 0xE00000) return false;
-        const uintptr_t process = Read<uintptr_t>(self + g_ver->off.process), middle = process ? Read<uintptr_t>(process + 8) : 0;
+        const uintptr_t middle = Field(Read<uintptr_t>(self + g_ver->off.process), 8);
         return !middle || !Read<uint8_t>(middle + 0x331);
     }
-    case tAshPile: {  // AttachAshPile: the base None (the default pile) or not a leveled item (no list walk)
-        const uintptr_t base = none0 ? 0 : arg0();
-        return actor && n == 1 && (none0 || (base && Type(base) != 0x35));
-    }
+    case tAshPile:  // AttachAshPile: the base None (the default pile) or not a leveled item (no list walk)
+        return actor && n == 1 && (none0 || IsNot(arg0(), 0x35));
     case tLock:  // Lock: abAsOwner false, task-queue mode (SetOpenState), no foreign TESLockChangedEvent sink
         return n == 2 && Plain(self) && Read<uintptr_t>(args + 0x10) == 5 && !Read<uint64_t>(args + 0x18) && queues() &&
                !HolderSinks(0x6E0);
