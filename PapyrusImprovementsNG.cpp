@@ -44,7 +44,7 @@ enum Test : uint8_t { tNone, tQueue, tQueueSelf, tSelf, tArg0, tArg0OrNone, tNot
                       tFalse0, tAvBase, tAvHealth, tRefCell, tQuestClean, tHasSpell, tTrapSoul, tRemoveAll, tFactionSelf, tThird, tFavor, tBribe, tRunning,
                       tLockBroken, tTeachWord, tUnlockWord, tMessage, tKill, tAshPile, tLock, tLockLevel,
                       tTrapHit, tDependent, tSelf3D, tArg03D, tEditorLoc, tModReaction, tSetReaction, tKeywordData,
-                      tQuestSinks, tSoundCat, tNotProj0, kTests };
+                      tQuestSinks, tSoundCat, tNotProj0, tWaitPos, kTests };
 volatile LONG64 g_refused[kTests] = {};
 volatile LONG64 g_ordered = 0;  // PIN-marked calls the order ledger queued (their stack had a write pending)
 volatile LONG64 g_pended = 0;  // calls queued for work pending on the main thread (PendOk)
@@ -123,8 +123,9 @@ constexpr size_t kRegisterAB = 2;
 // 0143DC00, +0x42 set): Wait, WaitMenuMode and WaitGameTime (009C14F0, 009C1660, 009C17D0) insert the stack under the
 // VM's spinlock vm+0x69C, a wait <= 0 returning at once; RegisterForSingleUpdateGameTime (009C1D50) inserts under
 // vm+0x714 as the marked RegisterForSingleUpdate (009C1950) does.
+// A wait of t <= 0 queues (tWaitPos): inline it would return at once and a Wait(0) loop would not yield its frame.
+constexpr const char* kWaits[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenuMode"}, {"Utility", "WaitGameTime"}};
 constexpr const char* kLatent[][2] = {
-    {"Utility", "Wait"}, {"Utility", "WaitMenuMode"}, {"Utility", "WaitGameTime"},
     {"Form", "RegisterForSingleUpdateGameTime"}, {"ActiveMagicEffect", "RegisterForSingleUpdateGameTime"}};
 // Natives kept queued whatever their registration. The only inline writers of what kActorReads reads, unmarked first,
 // so no tasklet writes that data; SKSE's UI.OpenCustomMenu
@@ -1427,6 +1428,7 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
         return false;
     }
     case tQuestSinks: return !Foreign(source(0x395280)) && !Foreign(source(0x3D8E00));  // ObjectiveState, QuestStatus
+    case tWaitPos: return vt0 == 4 && Read<float>(args + 8) > 0.0f;  // a Float argument above 0
     case tSoundCat: return self && !(Read<uint8_t>(self + 0x38) & 1);  // not "mute when submerged" (main 0051C350)
     case tNotProj0: {  // Find*ReferenceOfType: the base not a Projectile (PROJ 0x33)
         const uintptr_t b = arg0();
@@ -1478,7 +1480,8 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
         else InterlockedIncrement64(&g_overlap), Stop("overlap: the VM update ran beside a tasklet call");
         return false;
     }
-    if (kind == kNeutral) return true;
+    if (kind == kNeutral)
+        return !slot.test || TestOk(slot.test, rbp) || (InterlockedIncrement64(&g_refused[slot.test]), false);
     if (Ledger(stack, 0)) return InterlockedIncrement64(&g_ordered), false;
     if (slot.test && !TestOk(slot.test, rbp)) return InterlockedIncrement64(&g_refused[slot.test]), false;
     if (slot.pend && !PendOk(slot.pend, rbp)) return InterlockedIncrement64(&g_pended), false;
@@ -1514,6 +1517,14 @@ bool InstallCheck() {
 // writers=<0|1> qpc= time=. A store races one call's choice between inline and queued, both safe; slot 25 is never
 // called again. The first arm is WritersABOnFirst's.
 volatile uintptr_t g_setFn = 0;
+HMODULE g_skseModule = nullptr;
+// The IFunction's code is the game's or SKSE's, the code the audit read; another plugin's replacement is not marked.
+bool Audited(uintptr_t fn) {
+    HMODULE m = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(Read<uintptr_t>(fn)), &m);
+    return m && (reinterpret_cast<uintptr_t>(m) == g_exe || m == g_skseModule);
+}
 uintptr_t g_abFns[64];
 int g_abCount = 0;
 volatile LONG g_writers = 1;
@@ -1615,6 +1626,11 @@ void Install() {
             g_setFn = 0;
             const bool on = kind == kOther && post ? callable && post & oVanilla : callable || kind == kPureKind;
             reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], on);
+            if (g_setFn && !Audited(g_setFn)) {  // left unmarked, as the first pass set it
+                if (on) reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], false);
+                else Line("mark: %s.%s is another plugin's code: left on the game's route", table[i][0], table[i][1]);
+                continue;
+            }
             if (!callable && !g_setFn) Line("mark: %s.%s not found", table[i][0], table[i][1]);
             if (callable || !g_setFn || (kind == kOther && !post)) continue;  // kOther: kSerial, unmarked for good
             AddKind({g_setFn, kind, guard, test, static_cast<uint8_t>(post & ~oVanilla), pend});
@@ -1628,7 +1644,7 @@ void Install() {
         if (fast) mark(kPure, kPureKind, callable);
         if (tasklets) mark(kTasklet, kRead, callable);
         if (registrations) mark(kRegister, kNeutral, callable, kRegisterAB);
-        if (latent) mark(kLatent, kNeutral, callable);
+        if (latent) mark(kWaits, kNeutral, callable, SIZE_MAX, 0, tWaitPos), mark(kLatent, kNeutral, callable);
         if (writers) mark(kWriters, kWrite, callable, 0);
         if (cheapReads) mark(kCheapReads, kRead, callable);
         if (parity) mark(kParity, kRead, callable);
@@ -1704,6 +1720,8 @@ struct PapyrusInterface { uint32_t version; bool (*Register)(bool (*)(uintptr_t)
 struct MessagingInterface { uint32_t version; bool (*RegisterListener)(uint32_t, const char*, void (*)(Message*)); };
 
 __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(skse->QueryInterface), &g_skseModule);
     char path[MAX_PATH];
     HMODULE self = nullptr;
     GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,

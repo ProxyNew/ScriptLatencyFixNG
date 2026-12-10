@@ -36,7 +36,8 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   RandomFloat, RandomInt, ObjectReference.Is3DLoaded, GetLinkedRef, Actor.IsWeaponDrawn); `TaskletRegistrations`
   (RegisterForSingleUpdate, RegisterForUpdate, RegisterForUpdateGameTime and their Unregister calls on effects and
   forms, at once as on aliases); `TaskletLatent` (Utility.Wait, WaitMenuMode, WaitGameTime and
-  RegisterForSingleUpdateGameTime on forms and effects start their wait at once, as the game's own Enable does);
+  RegisterForSingleUpdateGameTime on forms and effects start their wait at once, as the game's own Enable does; a wait
+  of 0 or less still waits a slice, so a loop on Wait(0) keeps yielding a frame);
   `TaskletWriters` (ObjectReference.BlockActivation, Utility.SetINIFloat, Actor.RemoveSpell, SKSE's Form.SetWeight:
   each changes data under a lock, through the game's queue or with one aligned store; RemoveSpell only queues the
   removal); `TaskletCheapReads` (Location.IsChild, Weather.GetClassification, SKSE's Form.GetWeight,
@@ -51,9 +52,7 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   keeps its own setting). FastMode=0 leaves every function on the game's route; Rollover, NoStackDumps and the error
   switches stay.
 - Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), FastMode is off and the log says so.
-  Papyrus Tweaks already runs the plain reads at once, and the ones it leaves waiting on purpose (Quest, Utility, Wait,
-  RegisterForSingleUpdate, Set and Move) pace scripts that loop on them, which then run more often than the engine's
-  script budget allows.
+  Only one of the two fast modes runs at a time.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
   off and no log listener is registered). The error is still counted and posted, with an empty text.
 - `ErrorRepeatCap`: at most this many errors a second per error site (the engine's error site and the script function)
@@ -131,6 +130,9 @@ log (beside the DLL when that folder is missing): what was installed, then one c
 - ErrorSkipFormat and ErrorRepeatCap also apply to Debug.Trace and TraceStack lines, which take the same route; an
   error the cap drops reaches no log-event listener either.
 - `DumpStackCap=0` leaves the game's own dump (with `NoStackDumps=0`).
+- A game or SKSE function another plugin has registered its own code for is left on the game's route, with a log line;
+  one re-registered after the game's data has loaded is not seen.
+- Papyrus Tweaks' `DisableFastMode()` is not read: no mod is known to call it.
 - OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
 
 ## Build
