@@ -41,8 +41,7 @@ volatile LONG64 g_overlap = 0, g_frozen = 0;  // the overlap check: overlaps see
 // queues the call (counted by test).
 enum Test : uint8_t { tNone, tQueue, tQueueSelf, tSelf, tArg0, tArg0OrNone, tNotPlayer, tCombat, t3D, tTrue0, tNpc0,
                       tFaction0, tAvSet, tAlpha, tOutfit, tShader, tSky, tCellOwner, tAvCur, tAvMax, tAvPct, tDistance,
-                      tFalse0, tAvBase, tAvHealth, tRefCell, tQuestClean, tEquip, tShoutEquip, tShoutUnequip,
-                      tShoutRemove, tHasSpell, tActorOutfit, tTrapSoul, tRemoveAll, tFactionSelf, tThird, tFavor, tBribe, tRunning,
+                      tFalse0, tAvBase, tAvHealth, tRefCell, tQuestClean, tHasSpell, tTrapSoul, tRemoveAll, tFactionSelf, tThird, tFavor, tBribe, tRunning,
                       tLockBroken, tTeachWord, tUnlockWord, tMessage, tKill, tAshPile, tLock, tLockLevel,
                       tTrapHit, tDependent, tSelf3D, tArg03D, tEditorLoc, tModReaction, tSetReaction, tKeywordData,
                       tQuestSinks, tSoundCat, tNotProj0, kTests };
