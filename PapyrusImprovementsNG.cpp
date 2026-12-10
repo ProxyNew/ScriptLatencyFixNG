@@ -1,11 +1,9 @@
 // Papyrus Improvements NG 0.8.0: an SKSE plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and
-// the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
+// the script VM exists it marks the natives of kRows callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
-// leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, TaskletLatent, TaskletWriters, TaskletCheapReads, TaskletParity, TaskletAudited,
-// Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
-// WritersABOnFirst; FastMode gates every Tasklet* switch, and needs the overlap check, the native-call hook and the
-// VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
+// leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (FastMode, Rollover, NoStackDumps,
+// ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap; FastMode needs the overlap check, the
+// native-call and push hooks and the VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
 // has no write pending (the order ledger). Log:
 // PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at
 // 0144E98D) FastMode is off.
@@ -30,7 +28,7 @@ char g_dir[MAX_PATH];                              // the DLL's folder, with the
 double g_msPerTick = 0;                            // QueryPerformanceCounter's
 volatile LONG64 g_rollCalls = 0, g_rollTicks = 0;  // the rollover's extra slices and their time
 int g_marks = 0;                                   // the tasklet natives marked
-int g_unmarks = 0;                                 // the natives unmarked (TaskletActorReads' writers)
+int g_unmarks = 0;                                 // the natives unmarked (kOther rows without a post)
 volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unformatted (nothing reads them), dropped (cap)
 volatile LONG64 g_queued = 0, g_written = 0, g_logDropped = 0, g_maxUsed = 0;  // OffThreadLog's entries, ring bytes
 volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              // DumpStackCap's
@@ -93,235 +91,6 @@ DWORD WINAPI CountsLoop(void*) {
 }
 
 // --- installing -----------------------------------------------------------------------------------------------------
-// Readers marked callable from tasklets, so a call runs inline instead of in a later frame's message slice: each
-// writes nothing shared and reads state no tasklet writes; a value read one or more
-// frames sooner counts as exact. A member native on an object whose lock another stack holds
-// is still queued to the message slice (AttemptCall 0144E370), mark or not. GetPositionX/Y/Z read one aligned float
-// each. GetDistance is a guarded read (kFinal). Actor reads: kActorReads, behind
-// TaskletActorReads, which first unmarks their only inline writers (kSerial).
-// Quest stage/flag reads and game time see another stack's queued write one frame later; RandomFloat/RandomInt share
-// the engine's unlocked generator (a race repeats a number, never crashes).
-constexpr const char* kTasklet[][2] = {
-    {"Game", "GetPlayer"}, {"Utility", "GetCurrentRealTime"}, {"ObjectReference", "Is3DLoaded"},
-    {"Utility", "RandomFloat"}, {"Utility", "RandomInt"}, {"Actor", "IsWeaponDrawn"},
-    {"ObjectReference", "GetLinkedRef"}};
-// The body of Alias.RegisterForSingleUpdate, which the game itself marks: 009C1950 inserts under vm+0x714.
-// Not RegisterForAnimationEvent: 00997B30 finds and inserts in the reference's callback hash map (00999DF0, 00999010,
-// 00999A30) after releasing the registry lock, so two inline calls on one reference would race one unlocked insert.
-// The repeating and removing twins on forms (00A1F0B0, 00A1F110, 00A1F4A0, 00A1F4F0) and effects (009E3DA0, 009E3E00,
-// 009E4260, 009E42B0) reach only 009C1950, 009C1D50, 009C1C60 or 009C2040 after the handle lookup, each under the same
-// vm+0x714 over the lists vm+0x720 and vm+0x738; the game marks the four Alias twins (009FBAA0, 009FBB00, 009FBEA0,
-// 009FBEF0). Rows from kRegisterAB on join WritersAB.
-constexpr const char* kRegister[][2] = {
-    {"ActiveMagicEffect", "RegisterForSingleUpdate"}, {"Form", "RegisterForSingleUpdate"},
-    {"Form", "RegisterForUpdate"}, {"Form", "RegisterForUpdateGameTime"}, {"Form", "UnregisterForUpdate"},
-    {"Form", "UnregisterForUpdateGameTime"}, {"ActiveMagicEffect", "RegisterForUpdate"},
-    {"ActiveMagicEffect", "RegisterForUpdateGameTime"}, {"ActiveMagicEffect", "UnregisterForUpdate"},
-    {"ActiveMagicEffect", "UnregisterForUpdateGameTime"}};
-constexpr size_t kRegisterAB = 2;
-// Latent waits and game-time registrations, built as the game's own marked Enable is (NativeLatentFunction1, shared Call
-// 0143DC00, +0x42 set): Wait, WaitMenuMode and WaitGameTime (009C14F0, 009C1660, 009C17D0) insert the stack under the
-// VM's spinlock vm+0x69C, a wait <= 0 returning at once; RegisterForSingleUpdateGameTime (009C1D50) inserts under
-// vm+0x714 as the marked RegisterForSingleUpdate (009C1950) does.
-// A wait of t <= 0 queues (tWaitPos): inline it would return at once and a Wait(0) loop would not yield its frame.
-constexpr const char* kWaits[][2] = {{"Utility", "Wait"}, {"Utility", "WaitMenuMode"}, {"Utility", "WaitGameTime"}};
-constexpr const char* kLatent[][2] = {
-    {"Form", "RegisterForSingleUpdateGameTime"}, {"ActiveMagicEffect", "RegisterForSingleUpdateGameTime"}};
-// Natives kept queued whatever their registration. The only inline writers of what kActorReads reads, unmarked first,
-// so no tasklet writes that data; SKSE's UI.OpenCustomMenu
-// and CloseCustomMenu post to the UI message queue's unlocked pool (UIMessageQueue::AddMessage 001AF260, count +0x378)
-// from tasklets, as the UI rows under PIN's lock (kLockWrites) now do: queued, they post only in the message slice.
-// SKSE's Form.SetPlayerKnows changes a form's flags +0x10 without a lock, as k2d's Delete, IgnoreFriendlyHits,
-// SetDestroyed and PlayGamebryoAnimation do under PIN's lock.
-constexpr const char* kSerial[][2] = {{"ReferenceAlias", "ForceRefTo"}, {"ReferenceAlias", "Clear"}, {"FormList", "AddForms"},
-                                      {"UI", "OpenCustomMenu"}, {"UI", "CloseCustomMenu"}, {"Form", "SetPlayerKnows"},
-    {"MiscUtil", "ToggleFreeCamera"},
-    {"MiscUtil", "SetFreeCameraState"},
-    {"Game", "SetGameSettingString"},
-    {"LeveledActor", "GetNthCount"},
-    {"LeveledActor", "GetNthForm"},
-    {"LeveledActor", "GetNthLevel"},
-    {"LeveledActor", "GetNumForms"},
-    {"LeveledActor", "SetNthCount"},
-    {"LeveledActor", "SetNthLevel"},
-    {"LeveledItem", "GetNthCount"},
-    {"LeveledItem", "GetNthForm"},
-    {"LeveledItem", "GetNthLevel"},
-    {"LeveledItem", "GetNumForms"},
-    {"LeveledItem", "SetNthCount"},
-    {"LeveledItem", "SetNthLevel"}};
-// GetActorValue, GetActorValuePercentage and GetActorValueMax are guarded reads (kAvReads).
-// Writers that only check the reference and hand the change on, as the game's own marked AddItem and Enable do: MoveTo,
-// SetPosition and SetAngle queue their functor through QueuePostRenderCall and return latent; so do RemoveItem
-// (00A2F890: two handle lookups and the item's form ID +0x14 first, never ExtraContainerChanges) and
-// MoveToMyEditorLocation (00A2DEB0: CanBeMoved 002E0E30 reads base +0x40 and the player's dead flag, as the marked
-// GetBaseObject and IsDead do; the editor-location walk is inside the functor). RemoveSpell queues a
-// task, not a functor: kWriters. Not MoveToNode: it walks the target's 3D (vfunc +0x380, then +0x150 by name) holding
-// no reference, which a tasklet could read while the 3D is released.
-// Writers whose change goes through an engine lock or queue (TaskletWriters): two tasklets serialize there, and the
-// main thread's readers take the same lock or run the queued task where they ran it before. A race changes order only.
-constexpr const char* kWriters[][2] = {
-    {"ObjectReference", "BlockActivation"}, {"Utility", "SetINIFloat"}, {"Actor", "RemoveSpell"},
-    {"Form", "SetWeight"}};
-// With TaskletWriters, under PIN's lock (kPX): Location.SetKeywordData (009FF8A0) tail-jumps to 00294F80, which
-// grows the array at Location+0xD0 with no lock. One form can carry two Location script objects (Bind 01449150 does
-// not check for one of the same type) and run locks are per object, so two tasklets could grow it at once. Its
-// reader GetKeywordData runs under the lock shared (TaskletAudited and TaskletActorReads), conditions outside the tasklet pass, and the
-// message slice never overlaps a tasklet (probe overlap=0, pvm-09). Not proven [l]: conditions on the loader threads
-// (00DFE5F0, 0018F810) reading +0xD0 beside it, a race the queued call already had.
-// Reads of one aligned field, a parent chain or a getter of the same kind (a value being changed is read whole, at
-// worst a frame old), writing nothing: Location.IsChild (+0x48 chain), Weather.GetClassification (+0x66F),
-// Actor.IsCommandedActor (+0x206), GetSleepState (+0xC8), ObjectReference.GetParentCell (+0x60), Package.GetTemplate,
-// Cell.IsInterior (+0x40). GetWorldSpace (may call GetSaveParentCell 002ED8B0) and GetEditorLocation (vfunc +0x1E0; on a
-// non-actor 002ED660 walks the parent cell, its location and the worldspace location map with a locked extra-data read)
-// are not one stored value: they walk as the marked GetCurrentLocation does, so they add no new exposure.
-constexpr const char* kCheapReads[][2] = {
-    {"Location", "IsChild"}, {"Weather", "GetClassification"}, {"Form", "GetWeight"}, {"Actor", "IsCommandedActor"},
-    {"Actor", "GetSleepState"}, {"ObjectReference", "GetWorldSpace"}, {"Package", "GetTemplate"},
-    {"Cell", "IsInterior"}};
-// Reads Papyrus Tweaks' fast mode runs inline, audited as kActorReads was; none writes shared data. A[c]:
-// Cell.IsAttached 00A274E0 (byte +0x44), ObjectReference.GetBaseObject 00A2D060 (extra data under the list's read lock
-// 00179250, then base +0x40). Behind kActorReads' guard (ForceRefTo, Clear, AddForms unmarked): FormList.GetSize
-// 00A16B50 and HasForm 00A17650 > 00319AE0 (GetAt's arrays +0x38, +0x20/+0x30); Actor.IsEquipped 009E8D20 > 0022EA00
-// (GetItemCount's unlocked inventory walk, no SetWorn: arg 0); GetEquippedWeapon 006B76C0 > 0070DB20 (middleHigh +0x220/+0x260); HasMagicEffectWithKeyword
-// 005C2C10 (the effect list ForceRefTo's AddSpell writes); Game.FindClosestActor 007783A0 (high-actor handles resolved
-// as GetCombatTarget, positions as GetDistance); FindClosest/FindRandomReferenceOfAnyTypeInList 00A0C090/00A0C340
-// (the list copied as GetAt reads it, each cell's refs under its spinlock +0x120 in 001A6AB0/001A6980, RandomInt's
-// generator).
-constexpr const char* kParity[][2] = {
-    {"ObjectReference", "GetBaseObject"}};
-// Not Game.GetGameSettingString: SKSE's Game.SetGameSettingString runs on tasklets and frees the old string.
-// TaskletAudited: natives the precise native audit (9 Dec) rated MOVE with no guard and found to dispatch no engine
-// event inline (static reach of direct calls; for the writes the finding is rated certain): each reads or writes
-// only data no thread beside the section changes unordered, by the single-word rule or under the lock its writers
-// take, or only posts its work (task queue, functor, save request). Reads first; writes are kWrite for the order ledger.
-// Not here: rows with a guard, writes whose no-dispatch finding is only likely (a vtable call not followed), and
-// Actor.SetSubGraphFloatVariable (the graph's variable set is created on loader threads, published before filled).
-constexpr const char* kAuditReads[][2] = {
-    {"ActiveMagicEffect", "GetBaseObject"}, {"ActiveMagicEffect", "GetCasterActor"},
-    {"ActiveMagicEffect", "GetTargetActor"}, {"Actor", "GetCrimeFaction"}, {"Actor", "GetDialogueTarget"},
-    {"Actor", "GetFlyingState"}, {"Actor", "GetLevel"}, {"Actor", "GetLeveledActorBase"},
-    {"Actor", "GetNoBleedoutRecovery"}, {"Actor", "GetPlayerControls"}, {"Actor", "GetRace"},
-    {"Actor", "GetVoiceRecoveryTime"}, {"Actor", "HasAssociation"}, {"Actor", "HasFamilyRelationship"},
-    {"Actor", "HasParentRelationship"}, {"Actor", "IsAlerted"}, {"Actor", "IsArrested"}, {"Actor", "IsChild"},
-    {"Actor", "IsDetectedBy"}, {"Actor", "IsDoingFavor"}, {"Actor", "IsFlying"}, {"Actor", "IsGhost"},
-    {"Actor", "IsGuard"}, {"Actor", "IsPlayerTeammate"}, {"Actor", "IsPlayersLastRiddenHorse"},
-    {"Actor", "IsSprinting"}, {"Actor", "IsTrespassing"}, {"ActorBase", "GetClass"}, {"ActorBase", "GetDeadCount"},
-    {"ActorBase", "GetGiftFilter"}, {"ActorBase", "GetRace"}, {"ActorBase", "GetSex"}, {"ActorBase", "IsEssential"},
-    {"ActorBase", "IsInvulnerable"}, {"ActorBase", "IsProtected"}, {"ActorBase", "IsUnique"},
-    {"Armor", "GetWarmthRating"}, {"Debug", "GetConfigName"}, {"Debug", "GetPlatformName"},
-    {"Debug", "GetVersionNumber"}, {"Enchantment", "IsHostile"}, {"Faction", "GetReaction"},
-    {"Faction", "GetStolenItemValueCrime"}, {"Faction", "GetStolenItemValueNoCrime"},
-    {"Faction", "IsPlayerExpelled"}, {"Form", "GetFormID"}, {"Form", "GetGoldValue"},
-    {"Game", "GetGameSettingFloat"}, {"Game", "GetGameSettingInt"}, {"Game", "GetPlayerGrabbedRef"},
-    {"Game", "GetPlayersLastRiddenHorse"}, {"Game", "GetSunPositionY"}, {"Game", "GetSunPositionZ"},
-    {"Game", "IsActivateControlsEnabled"}, {"Game", "IsCamSwitchControlsEnabled"},
-    {"Game", "IsFastTravelControlsEnabled"}, {"Game", "IsFightingControlsEnabled"},
-    {"Game", "IsJournalControlsEnabled"}, {"Game", "IsLookingControlsEnabled"}, {"Game", "IsMenuControlsEnabled"},
-    {"Game", "IsMovementControlsEnabled"}, {"Game", "IsPlayerSungazing"}, {"Game", "IsSneakingControlsEnabled"},
-    {"Game", "IsWordUnlocked"}, {"Ingredient", "IsHostile"}, {"Light", "GetWarmthRating"},
-    {"Location", "HasCommonParent"}, {"Location", "IsCleared"}, {"MagicEffect", "GetAssociatedSkill"},
-    {"ObjectReference", "CanFastTravelToMarker"}, {"ObjectReference", "GetActorOwner"},
-    {"ObjectReference", "GetCurrentDestructionStage"}, {"ObjectReference", "GetFactionOwner"},
-    {"ObjectReference", "GetKey"}, {"ObjectReference", "GetNthLinkedRef"}, {"ObjectReference", "GetScale"},
-    {"ObjectReference", "GetVoiceType"}, {"ObjectReference", "HasRefType"},
-    {"ObjectReference", "IsActivationBlocked"}, {"ObjectReference", "IsDeleted"},
-    {"ObjectReference", "IsFurnitureInUse"}, {"ObjectReference", "IsIgnoringFriendlyHits"},
-    {"ObjectReference", "IsInDialogueWithPlayer"}, {"ObjectReference", "IsMapMarkerVisible"},
-    {"Package", "GetOwningQuest"}, {"Potion", "IsHostile"}, {"Scene", "GetOwningQuest"},
-    {"Scene", "IsActionComplete"}, {"Scene", "IsPlaying"}, {"Spell", "IsHostile"}, {"TopicInfo", "GetOwningQuest"},
-    {"Utility", "IsInMenuMode"}};
-constexpr const char* kAuditWrites[][2] = {
-    {"Actor", "AllowPCDialogue"}, {"Actor", "DispelSpell"}, {"Actor", "SetAlert"}, {"Actor", "SetVoiceRecoveryTime"},
-    {"Cell", "SetFogColor"}, {"Cell", "SetFogPlanes"}, {"Cell", "SetFogPower"}, {"Debug", "QuitGame"},
-    {"Debug", "SetFootIK"}, {"Debug", "SetGodMode"}, {"Game", "RequestAutosave"}, {"Game", "RequestSave"},
-    {"Game", "SetAllowFlyingMountLandingRequests"}, {"Game", "SetCameraTarget"}, {"Game", "SetInChargen"},
-    {"Game", "SetSittingRotation"}, {"Game", "SetSunGazeImageSpaceModifier"}, {"Game", "ShakeController"},
-    {"Topic", "Add"}, {"Weather", "ForceActive"}};
-// Batch 1b: writes whose code was read through every vtable and function-pointer call for the object types a script
-// can pass (no inline event): QueuePostRenderCall functors, task-queue and story-event posts, the audio message queue,
-// and LOS, sleep and tracked-stats registrations (handle policy and the VM's registration sets). Not
-// Debug.PlayerMoveToAndWait (writes the player's move request field by field unlocked), Game.RequestModel (two
-// resource vfuncs unresolved), RemoveDependentAnimatedObjectReference (can add a ragdoll to the Havok world inline).
-constexpr const char* kAuditWrites1b[][2] = {
-    {"ActiveMagicEffect", "RegisterForLOS"}, {"ActiveMagicEffect", "RegisterForSingleLOSGain"},
-    {"ActiveMagicEffect", "RegisterForSingleLOSLost"}, {"ActiveMagicEffect", "RegisterForSleep"},
-    {"ActiveMagicEffect", "RegisterForTrackedStatsEvent"}, {"ActiveMagicEffect", "UnregisterForLOS"},
-    {"ActiveMagicEffect", "UnregisterForSleep"}, {"ActiveMagicEffect", "UnregisterForTrackedStatsEvent"},
-    {"Actor", "MoveToPackageLocation"}, {"Actor", "RemovePerk"}, {"Actor", "Resurrect"},
-    {"Actor", "SetForcedLandingMarker"}, {"Cell", "Reset"}, {"Debug", "DebugChannelNotify"},
-    {"Faction", "SendPlayerToJail"}, {"Form", "PlayerKnows"}, {"Form", "RegisterForLOS"},
-    {"Form", "RegisterForSingleLOSGain"}, {"Form", "RegisterForSingleLOSLost"}, {"Form", "RegisterForSleep"},
-    {"Form", "RegisterForTrackedStatsEvent"}, {"Form", "UnregisterForLOS"}, {"Form", "UnregisterForSleep"},
-    {"Form", "UnregisterForTrackedStatsEvent"}, {"Game", "AddHavokBallAndSocketConstraint"}, {"Game", "QueryStat"},
-    {"Game", "RemoveHavokConstraints"}, {"Game", "UsingGamepad"}, {"Keyword", "SendStoryEvent"},
-    {"Keyword", "SendStoryEventAndWait"}, {"ObjectReference", "AddDependentAnimatedObjectReference"},
-    {"ObjectReference", "ApplyHavokImpulse"}, {"ObjectReference", "DamageObject"}, {"ObjectReference", "DropObject"},
-    {"ObjectReference", "ForceAddRagdollToWorld"}, {"ObjectReference", "ForceRemoveRagdollFromWorld"},
-    {"ObjectReference", "Reset"}, {"ObjectReference", "SetScale"}, {"ObjectReference", "TetherToHorse"},
-    {"Sound", "SetInstanceVolume"}, {"Sound", "StopInstance"}, {"Utility", "SetINIBool"}, {"Utility", "SetINIInt"}};
-// Batch 2a: rows the audit rated MOVE+GUARD whose guard is the order ledger (TaskletAudited) or PIN's lock (also
-// TaskletActorReads, whose kSerial keeps ReferenceAlias.ForceRefTo and Clear queued). Ledger rows: the guard is "queue while
-// a task this stack posted is pending" (RemoveSpell, DispelSpell, Delete, ForceActive's weather task), which the
-// ledger already gives each stack; another script's pending task is the order vanilla also gives two scripts.
-constexpr const char* kLedgerReads[][2] = {
-    {"Actor", "GetSitState"}, {"Actor", "IsBleedingOut"}, {"Actor", "IsEssential"}, {"Actor", "IsInKillMove"},
-    {"Actor", "IsUnconscious"}, {"ObjectReference", "IsDisabled"}, {"ObjectReference", "IsFurnitureMarkerInUse"}};
-constexpr const char* kLedgerWrites[][2] = {
-    {"VisualEffect", "Stop"}};
-// Lock rows: every other accessor of their data is one of these natives (or runs outside the section), so PIN's lock
-// around each call (NativeCall, on every path) serialises them: writers exclusive (kPX), readers shared (kPS). The
-// deferred-kill pair and the +0x204 bribe/intimidate group, the actor base's +0x38 flags, the player-teammate,
-// ghost, expression, stealth-meter, attack-on-sight and bleedout-dialogue flags, the location's cleared flag and
-// keyword data, the debug toggles, and the actor-cause list. Batch 2b: the player's perk points and fast-travel bit, the
-// char-gen precache arrays, the image-space modifier list (TES+0x108), ingredients' known-effect bits, the scripted
-// music arrays, a quest's +0xDC flags and instance text, a spell's queued file, the sky's override release, actor
-// state +0xCC; readers: the crime gold map. Not FormList's and the leveled lists' writers: SKSE's FormList.ToArray
-// and leveled-list getters run on tasklets and walk the arrays those grow and free. Batch 2c: the natives that post to
-// the UI message queue, whose slot pool AddMessage (001AF260) fills without a lock; the main thread posts none during
-// the section, and every other game poster stays queued (Debug.Notification, Message.Show, the quest objective rows).
-constexpr const char* kLockWrites[][2] = {
-    {"Actor", "AllowBleedoutDialogue"}, {"Actor", "EndDeferredKill"}, {"Actor", "SetAttackActorOnSight"},
-    {"Actor", "SetBribed"}, {"Actor", "SetExpressionOverride"}, {"Actor", "SetIntimidated"},
-    {"Actor", "SetNotShowOnStealthMeter"}, {"Actor", "SetPlayerTeammate"}, {"Actor", "StartDeferredKill"},
-    {"ActorBase", "SetEssential"}, {"ActorBase", "SetInvulnerable"}, {"ActorBase", "SetProtected"},
-    {"Debug", "ToggleCollisions"}, {"Debug", "ToggleMenus"}, {"Location", "SetCleared"},
-    {"ObjectReference", "SetActorCause"}, {"Actor", "SetHeadTracking"}, {"Game", "AddPerkPoints"},
-    {"Game", "EnableFastTravel"}, {"Game", "PrecacheCharGen"}, {"Game", "PrecacheCharGenClear"},
-    {"ImageSpaceModifier", "Apply"}, {"ImageSpaceModifier", "ApplyCrossFade"}, {"ImageSpaceModifier", "PopTo"},
-    {"ImageSpaceModifier", "Remove"}, {"ImageSpaceModifier", "RemoveCrossFade"}, {"Ingredient", "LearnAllEffects"},
-    {"Ingredient", "LearnEffect"}, {"Ingredient", "LearnNextEffect"}, {"MusicType", "Add"}, {"MusicType", "Remove"},
-    {"Quest", "SetActive"}, {"Spell", "Preload"}, {"Actor", "OpenInventory"}, {"Actor", "ShowBarterMenu"},
-    {"Actor", "ShowGiftMenu"}, {"Debug", "MessageBox"}, {"Game", "FadeOutGame"}, {"Game", "HideTitleSequenceMenu"},
-    {"Game", "QuitToMainMenu"}, {"Game", "SetHudCartMode"}, {"Game", "ShowLimitedRaceMenu"},
-    {"Game", "ShowRaceMenu"}, {"Game", "ShowTrainingMenu"}, {"Game", "StartTitleSequence"},
-    {"Message", "ResetHelpMessage"}, {"Message", "ShowAsHelpMessage"}, {"ObjectReference", "AddToMap"},
-    {"ObjectReference", "EnableFastTravel"}};
-constexpr const char* kLockReads[][2] = {
-    {"Actor", "IsIntimidated"}, {"Location", "GetKeywordData"}};
-// Natives the game itself marks callable that change no game state, so calling one leaves no write pending for the
-// order ledger (below). The game's other marks (AddItem, Enable, Disable, Spell.Cast, GlobalVariable.SetValue, alias
-// and registration writers) count as writes, as does every native not listed here or in PIN's read tables.
-// Guarded reads (TestOk's tAvCur..tDistance): inline only when the call's arguments show none of the exposure below; else queued.
-// Actor values: a cached value's getter refreshes a stale cache entry (float, then a dirty byte cleared) unlocked
-// (006B2230 > 007261D0 for AVs with info flag bit 18; 006B23A0 > 00726260, bit 19), and 007261A0 reads the float
-// before the byte, so a reader beside a refresh can take the stale float as current. Their invalidators 007260E0 and
-// 00726140 run with the modifier writers (006B37D0, 006B2DE0, 006B31C0); a cell loader's Enable (0029BA80 > 006637F0 >
-// 002EC2B0 > 006B31C0) can run them during the section, as beside the game's own queued getter (the message slice runs
-// in the same window, 009BFB00 l.292; AVRACE.md). PIN's own writers on other tasklets are held off by its lock (the
-// reads take it shared, the writers exclusive), so a stale entry queues and PIN adds no race the game lacks. DamageResist (0x27, CalcArmorRating 00726940 stores 0 before the sum) and
-// InventoryWeight (0x1F, an unlocked inventory walk storing a float) always queue, as does an unknown name.
-// GetDistance (00A2D0A0 > 002EDB90) combines both references' six position floats; during the section the main thread
-// moves pending projectiles (007EE3E0 > SetPosition 002EA960), so it runs inline only between plain references and
-// actors (form types 0x3D, 0x3E). Their posted moves are the order ledger's (the calling stack's) or another script's,
-// an order vanilla also gives two scripts.
-constexpr const char* kPure[][2] = {
-    {"Math", "abs"}, {"Math", "acos"}, {"Math", "asin"}, {"Math", "atan"}, {"Math", "Ceiling"}, {"Math", "cos"},
-    {"Math", "DegreesToRadians"}, {"Math", "Floor"}, {"Math", "pow"}, {"Math", "RadiansToDegrees"}, {"Math", "sin"},
-    {"Math", "sqrt"}, {"Math", "tan"}, {"GlobalVariable", "GetValue"}, {"Game", "GetForm"},
-    {"Game", "GetFormFromFile"}, {"Alias", "GetOwningQuest"}, {"LocationAlias", "GetLocation"},
-    {"ReferenceAlias", "GetReference"}, {"Debug", "Trace"}, {"Debug", "TraceStack"}};
-
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
 void Lock(uintptr_t at) { reinterpret_cast<void (*)(uintptr_t, const char*)>(g_exe + 0x1AF7D0)(at, nullptr); }
@@ -765,21 +534,36 @@ enum Pend : uint16_t { pSelf = 1, pArg0 = 2, pKill = 4, pSpell = 8, pPerk = 16, 
 enum Post : uint8_t { oQuest = 1, oFunctor = 2, oVanilla = 128 };  // what a native leaves pending (NativeCall);
 // oVanilla: a kOther row the game marks callable
 struct KindSlot { uintptr_t fn; uint8_t kind, guard, test, post; uint16_t pend; };
-// Batch 2d rows (PLAN-2d.md): each with its argument test and, where it shares data with another moved row, PIN's lock.
-// Marked with kLockWrites (TaskletAudited and TaskletActorReads). Not moved: SetSubGraphFloatVariable and
-// SetAnimationVariableInt (their graph-variable write AB32B0 was seen once on a loader thread, caller unknown),
-// ProcessTrapHit (other callers of its hit path not enumerated), ForceFirstPerson (PapyrusUtil switches the camera's
-// state on tasklets), AddPerk and StartCannibal (the test passes only where the native does nothing).
 struct Row { const char* script; const char* name; uint8_t kind, guard, test; uint16_t pend; uint8_t post; };
-// The final table's rows (FINAL.tsv, 10 Dec 2026, with the second review): each with its locks, argument test and
-// pending refusals. One PIN lock serves every set the audit named: writers exclusive, so no two guarded writers run
-// at once. The main thread's work in the section (sound conditions included) runs beside the game's own message slice
-// too (Job_VM_update 006D2CD0 runs ProcessRegisteredUpdates on a job worker), so it is not held off (SAFEGUARD.md).
-constexpr Row kFinal[] = {
+// Every native PIN decides (natives.tsv carries each row's audit reason). kRead, kWrite: callable from tasklets, a
+// write leaving the order ledger a pending entry; kNeutral: callable, no ledger entry; kPureKind: the game's own marks
+// that change nothing; kOther: kept queued (post 0: PIN unmarks it; with a post: its posts recorded, marked as the
+// game marks it). guard: PIN's lock (kPX exclusive, kPS shared, kReg the registration lock); test: the argument test
+// at the callable test; pend: the pending work that queues the call.
+constexpr Row kRows[] = {
+    {"ActiveMagicEffect", "GetBaseObject", kRead, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "GetCasterActor", kRead, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "GetTargetActor", kRead, 0, 0, 0, 0},
     {"ActiveMagicEffect", "RegisterForAnimationEvent", kNeutral, kReg, 0, 0, 0},
+    {"ActiveMagicEffect", "RegisterForLOS", kWrite, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "RegisterForSingleLOSGain", kWrite, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "RegisterForSingleLOSLost", kWrite, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "RegisterForSingleUpdate", kNeutral, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "RegisterForSingleUpdateGameTime", kNeutral, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "RegisterForSleep", kWrite, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "RegisterForTrackedStatsEvent", kWrite, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "RegisterForUpdate", kNeutral, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "RegisterForUpdateGameTime", kNeutral, 0, 0, 0, 0},
     {"ActiveMagicEffect", "UnregisterForAnimationEvent", kNeutral, kReg, 0, 0, 0},
+    {"ActiveMagicEffect", "UnregisterForLOS", kWrite, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "UnregisterForSleep", kWrite, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "UnregisterForTrackedStatsEvent", kWrite, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "UnregisterForUpdate", kNeutral, 0, 0, 0, 0},
+    {"ActiveMagicEffect", "UnregisterForUpdateGameTime", kNeutral, 0, 0, 0, 0},
     {"Actor", "AddPerk", kWrite, kPX, tNotPlayer, 0, 0},
     {"Actor", "AddShout", kWrite, kPX, tNotPlayer, 0, 0},
+    {"Actor", "AllowBleedoutDialogue", kWrite, kPX, 0, 0, 0},
+    {"Actor", "AllowPCDialogue", kWrite, 0, 0, 0, 0},
     {"Actor", "AttachAshPile", kWrite, 0, tAshPile, 0, 0},
     {"Actor", "CanFlyHere", kRead, 0, 0, pTeleport, 0},
     {"Actor", "ClearArrested", kWrite, kPX, tNotPlayer, 0, 0},
@@ -787,7 +571,9 @@ constexpr Row kFinal[] = {
     {"Actor", "ClearExtraArrows", kWrite, 0, tQueue, 0, 0},
     {"Actor", "ClearKeepOffsetFromActor", kWrite, kPX, 0, 0, 0},
     {"Actor", "ClearLookAt", kWrite, kPX, 0, 0, 0},
+    {"Actor", "DispelSpell", kWrite, 0, 0, 0, 0},
     {"Actor", "EnableAI", kWrite, kPX, tTrue0, 0, 0},
+    {"Actor", "EndDeferredKill", kWrite, kPX, 0, 0, 0},
     {"Actor", "EvaluatePackage", kWrite, kPX, 0, 0, 0},
     {"Actor", "GetActorValue", kRead, kPS, tAvCur, pSpell, 0},
     {"Actor", "GetActorValueMax", kRead, kPS, tAvMax, pSpell, 0},
@@ -796,7 +582,9 @@ constexpr Row kFinal[] = {
     {"Actor", "GetBribeAmount", kRead, kPS, tBribe, pPerk|pPlayer, 0},
     {"Actor", "GetCombatState", kRead, 0, 0, pSelf|pKill|pCombat, 0},
     {"Actor", "GetCombatTarget", kRead, 0, 0, pSelf|pCombat, 0},
+    {"Actor", "GetCrimeFaction", kRead, 0, 0, 0, 0},
     {"Actor", "GetCurrentPackage", kRead, 0, 0, pSelf|pKill, 0},
+    {"Actor", "GetDialogueTarget", kRead, 0, 0, 0, 0},
     {"Actor", "GetEquippedArmorInSlot", kRead, kPS, 0, 0, 0},
     {"Actor", "GetEquippedItemType", kRead, 0, 0, pSelf|pKill, 0},
     {"Actor", "GetEquippedShield", kRead, 0, t3D, pSelf|pModel|pKill, 0},
@@ -805,72 +593,153 @@ constexpr Row kFinal[] = {
     {"Actor", "GetEquippedWeapon", kRead, 0, t3D, pSelf|pModel|pKill, 0},
     {"Actor", "GetFactionRank", kRead, kPS, 0, pQuest, 0},
     {"Actor", "GetFactionReaction", kRead, kPX, 0, 0, 0},
+    {"Actor", "GetFlyingState", kRead, 0, 0, 0, 0},
     {"Actor", "GetForcedLandingMarker", kRead, kExtra, 0, 0, 0},
     {"Actor", "GetGoldAmount", kRead, kPS, 0, pSelf|pKill, 0},
     {"Actor", "GetHighestRelationshipRank", kRead, 0, 0, pKill, 0},
     {"Actor", "GetKiller", kRead, 0, 0, pSelf|pKill, 0},
+    {"Actor", "GetLevel", kRead, 0, 0, 0, 0},
+    {"Actor", "GetLeveledActorBase", kRead, 0, 0, 0, 0},
     {"Actor", "GetLightLevel", kRead, 0, 0, pTeleport, 0},
     {"Actor", "GetLowestRelationshipRank", kRead, 0, 0, pKill, 0},
+    {"Actor", "GetNoBleedoutRecovery", kRead, 0, 0, 0, 0},
+    {"Actor", "GetPlayerControls", kRead, 0, 0, 0, 0},
+    {"Actor", "GetRace", kRead, 0, 0, 0, 0},
     {"Actor", "GetRelationshipRank", kRead, 0, 0, pKill, 0},
+    {"Actor", "GetSitState", kRead, 0, 0, 0, 0},
+    {"Actor", "GetSleepState", kRead, 0, 0, 0, 0},
+    {"Actor", "GetVoiceRecoveryTime", kRead, 0, 0, 0, 0},
     {"Actor", "GetWarmthRating", kRead, kPS, 0, 0, 0},
+    {"Actor", "HasAssociation", kRead, 0, 0, 0, 0},
+    {"Actor", "HasFamilyRelationship", kRead, 0, 0, 0, 0},
     {"Actor", "HasLOS", kRead, kPX, tNotPlayer, 0, 0},
     {"Actor", "HasMagicEffect", kRead, 0, 0, pSpell|pQuest, 0},
     {"Actor", "HasMagicEffectWithKeyword", kRead, 0, t3D, pSpell|pQuest, 0},
+    {"Actor", "HasParentRelationship", kRead, 0, 0, 0, 0},
     {"Actor", "HasPerk", kRead, 0, 0, pPerk, 0},
     {"Actor", "HasSpell", kRead, kPS, tHasSpell, pSpell|pQuest, 0},
     {"Actor", "IsAlarmed", kRead, 0, 0, pSelf|pKill, 0},
+    {"Actor", "IsAlerted", kRead, 0, 0, 0, 0},
     {"Actor", "IsAllowedToFly", kRead, kPS, tAvHealth, 0, 0},
+    {"Actor", "IsArrested", kRead, 0, 0, 0, 0},
     {"Actor", "IsArrestingTarget", kRead, 0, 0, pSelf|pKill, 0},
     {"Actor", "IsBeingRidden", kRead, 0, 0, pKill|pKnock|pFunctor, 0},
+    {"Actor", "IsBleedingOut", kRead, 0, 0, 0, 0},
     {"Actor", "IsBribed", kRead, kPX, 0, 0, 0},
+    {"Actor", "IsChild", kRead, 0, 0, 0, 0},
+    {"Actor", "IsCommandedActor", kRead, 0, 0, 0, 0},
     {"Actor", "IsDead", kRead, 0, 0, pSelf|pKill, 0},
+    {"Actor", "IsDetectedBy", kRead, 0, 0, 0, 0},
+    {"Actor", "IsDoingFavor", kRead, 0, 0, 0, 0},
     {"Actor", "IsEquipped", kRead, kPS, 0, 0, 0},
+    {"Actor", "IsEssential", kRead, 0, 0, 0, 0},
+    {"Actor", "IsFlying", kRead, 0, 0, 0, 0},
+    {"Actor", "IsGhost", kRead, 0, 0, 0, 0},
+    {"Actor", "IsGuard", kRead, 0, 0, 0, 0},
     {"Actor", "IsInCombat", kRead, 0, 0, pSelf|pCombat, 0},
     {"Actor", "IsInFaction", kRead, kPS, 0, pQuest, 0},
+    {"Actor", "IsInKillMove", kRead, 0, 0, 0, 0},
+    {"Actor", "IsIntimidated", kRead, kPS, 0, 0, 0},
     {"Actor", "IsOnMount", kRead, 0, 0, pSelf|pKill|pKnock|pFunctor, 0},
+    {"Actor", "IsPlayerTeammate", kRead, 0, 0, 0, 0},
+    {"Actor", "IsPlayersLastRiddenHorse", kRead, 0, 0, 0, 0},
     {"Actor", "IsRunning", kRead, 0, tRunning, pSelf, 0},
     {"Actor", "IsSneaking", kRead, 0, 0, pSelf, 0},
+    {"Actor", "IsSprinting", kRead, 0, 0, 0, 0},
+    {"Actor", "IsTrespassing", kRead, 0, 0, 0, 0},
+    {"Actor", "IsUnconscious", kRead, 0, 0, 0, 0},
+    {"Actor", "IsWeaponDrawn", kRead, 0, 0, 0, 0},
     {"Actor", "KeepOffsetFromActor", kWrite, kPX, 0, 0, 0},
     {"Actor", "Kill", kWrite, kPX, tKill, 0, 0},
     {"Actor", "KillSilent", kWrite, kPX, tKill, 0, 0},
     {"Actor", "ModFactionRank", kWrite, kPX|kHigh, tNotPlayer, 0, 0},
+    {"Actor", "MoveToPackageLocation", kWrite, 0, 0, 0, 0},
+    {"Actor", "OpenInventory", kWrite, kPX, 0, 0, 0},
     {"Actor", "RemoveFromAllFactions", kWrite, kPX|kHigh, tNotPlayer, 0, 0},
     {"Actor", "RemoveFromFaction", kWrite, kPX|kHigh, tNotPlayer, 0, 0},
+    {"Actor", "RemovePerk", kWrite, 0, 0, 0, 0},
+    {"Actor", "RemoveSpell", kWrite, 0, 0, 0, 0},
+    {"Actor", "Resurrect", kWrite, 0, 0, 0, 0},
     {"Actor", "SendLycanthropyStateChanged", kWrite, 0, t3D, pSpell|pQuest, 0},
     {"Actor", "SendVampirismStateChanged", kWrite, 0, t3D, pSpell|pQuest, 0},
     {"Actor", "SetActorValue", kWrite, 0, tAvSet, 0, 0},
+    {"Actor", "SetAlert", kWrite, 0, 0, 0, 0},
     {"Actor", "SetAllowFlying", kWrite, kPX, tTrue0, 0, 0},
     {"Actor", "SetAllowFlyingEx", kWrite, kPX, tTrue0, 0, 0},
     {"Actor", "SetAlpha", kWrite, kPS, tAlpha, 0, 0},
+    {"Actor", "SetAttackActorOnSight", kWrite, kPX, 0, 0, 0},
+    {"Actor", "SetBribed", kWrite, kPX, 0, 0, 0},
     {"Actor", "SetCrimeFaction", kWrite, kPX|kHigh, tNotPlayer, 0, 0},
     {"Actor", "SetCriticalStage", kWrite, kPX, tQueue, 0, 0},
     {"Actor", "SetDontMove", kWrite, kPX, tFalse0, 0, 0},
+    {"Actor", "SetExpressionOverride", kWrite, kPX, 0, 0, 0},
     {"Actor", "SetFactionRank", kWrite, kPX|kHigh, tNotPlayer, 0, 0},
+    {"Actor", "SetForcedLandingMarker", kWrite, 0, 0, 0, 0},
     {"Actor", "SetGhost", kWrite, kPX, tNotPlayer, 0, 0},
+    {"Actor", "SetHeadTracking", kWrite, kPX, 0, 0, 0},
+    {"Actor", "SetIntimidated", kWrite, kPX, 0, 0, 0},
     {"Actor", "SetLookAt", kWrite, kPX, tArg0, 0, 0},
     {"Actor", "SetNoBleedoutRecovery", kWrite, kPX, tTrue0, 0, 0},
+    {"Actor", "SetNotShowOnStealthMeter", kWrite, kPX, 0, 0, 0},
     {"Actor", "SetPlayerControls", kWrite, kPX, tFalse0, 0, 0},
+    {"Actor", "SetPlayerTeammate", kWrite, kPX, 0, 0, 0},
     {"Actor", "SetRestrained", kWrite, kPX, tFalse0, 0, 0},
     {"Actor", "SetSubGraphFloatVariable", kWrite, 0, 0, 0, 0},
+    {"Actor", "SetVoiceRecoveryTime", kWrite, 0, 0, 0, 0},
+    {"Actor", "ShowBarterMenu", kWrite, kPX, 0, 0, 0},
+    {"Actor", "ShowGiftMenu", kWrite, kPX, 0, 0, 0},
     {"Actor", "StartCannibal", kWrite, kPX, tNotPlayer, 0, 0},
     {"Actor", "StartCombat", kWrite, 0, 0, pKill|pCombat, 0},
+    {"Actor", "StartDeferredKill", kWrite, kPX, 0, 0, 0},
     {"Actor", "StopCombat", kWrite, kPX, tCombat, 0, 0},
     {"Actor", "TrapSoul", kWrite, kPX, tTrapSoul, 0, 0},
     {"Actor", "WornHasKeyword", kRead, kPS, 0, 0, 0},
+    {"ActorBase", "GetClass", kRead, 0, 0, 0, 0},
+    {"ActorBase", "GetDeadCount", kRead, 0, 0, 0, 0},
+    {"ActorBase", "GetGiftFilter", kRead, 0, 0, 0, 0},
+    {"ActorBase", "GetRace", kRead, 0, 0, 0, 0},
+    {"ActorBase", "GetSex", kRead, 0, 0, 0, 0},
+    {"ActorBase", "IsEssential", kRead, 0, 0, 0, 0},
+    {"ActorBase", "IsInvulnerable", kRead, 0, 0, 0, 0},
+    {"ActorBase", "IsProtected", kRead, 0, 0, 0, 0},
+    {"ActorBase", "IsUnique", kRead, 0, 0, 0, 0},
+    {"ActorBase", "SetEssential", kWrite, kPX, 0, 0, 0},
+    {"ActorBase", "SetInvulnerable", kWrite, kPX, 0, 0, 0},
     {"ActorBase", "SetOutfit", kWrite, 0, tOutfit, 0, 0},
+    {"ActorBase", "SetProtected", kWrite, kPX, 0, 0, 0},
+    {"Alias", "GetOwningQuest", kPureKind, 0, 0, 0, 0},
     {"Alias", "RegisterForAnimationEvent", kOther, kReg, 0, 0, oVanilla},
     {"Alias", "UnregisterForAnimationEvent", kOther, kReg, 0, 0, oVanilla},
+    {"Armor", "GetWarmthRating", kRead, 0, 0, 0, 0},
     {"Cell", "GetActorOwner", kRead, kExtra, tCellOwner, 0, 0},
     {"Cell", "GetFactionOwner", kRead, kExtra, tCellOwner, 0, 0},
     {"Cell", "IsAttached", kRead, 0, 0, pTeleport, 0},
+    {"Cell", "IsInterior", kRead, 0, 0, 0, 0},
+    {"Cell", "Reset", kWrite, 0, 0, 0, 0},
     {"Cell", "SetActorOwner", kWrite, kPX, tNpc0, 0, 0},
     {"Cell", "SetFactionOwner", kWrite, kPX, tFaction0, 0, 0},
+    {"Cell", "SetFogColor", kWrite, 0, 0, 0, 0},
+    {"Cell", "SetFogPlanes", kWrite, 0, 0, 0, 0},
+    {"Cell", "SetFogPower", kWrite, 0, 0, 0, 0},
     {"Cell", "SetPublic", kWrite, 0, 0, 0, 0},
+    {"Debug", "DebugChannelNotify", kWrite, 0, 0, 0, 0},
+    {"Debug", "GetConfigName", kRead, 0, 0, 0, 0},
+    {"Debug", "GetPlatformName", kRead, 0, 0, 0, 0},
+    {"Debug", "GetVersionNumber", kRead, 0, 0, 0, 0},
+    {"Debug", "MessageBox", kWrite, kPX, 0, 0, 0},
     {"Debug", "Notification", kWrite, kPX, 0, 0, 0},
     {"Debug", "PlayerMoveToAndWait", kWrite, kPX, 0, pTeleport, 0},
+    {"Debug", "QuitGame", kWrite, 0, 0, 0, 0},
+    {"Debug", "SetFootIK", kWrite, 0, 0, 0, 0},
+    {"Debug", "SetGodMode", kWrite, 0, 0, 0, 0},
     {"Debug", "ToggleAI", kWrite, kPX|kHigh, 0, 0, 0},
+    {"Debug", "ToggleCollisions", kWrite, kPX, 0, 0, 0},
+    {"Debug", "ToggleMenus", kWrite, kPX, 0, 0, 0},
+    {"Debug", "Trace", kPureKind, 0, 0, 0, 0},
+    {"Debug", "TraceStack", kPureKind, 0, 0, 0, 0},
     {"EffectShader", "Play", kWrite, 0, tShader, 0, 0},
     {"EffectShader", "Stop", kWrite, 0, tArg0, pEffect, 0},
+    {"Enchantment", "IsHostile", kRead, 0, 0, 0, 0},
     {"Faction", "CanPayCrimeGold", kRead, kPS, tFactionSelf, pCombat, 0},
     {"Faction", "GetCrimeGold", kRead, kPS, 0, pCombat, 0},
     {"Faction", "GetCrimeGoldNonViolent", kRead, kPS, 0, pCombat, 0},
@@ -878,25 +747,55 @@ constexpr Row kFinal[] = {
     {"Faction", "GetInfamy", kRead, kPS, 0, pCombat, 0},
     {"Faction", "GetInfamyNonViolent", kRead, kPS, 0, pCombat, 0},
     {"Faction", "GetInfamyViolent", kRead, kPS, 0, pCombat, 0},
+    {"Faction", "GetReaction", kRead, 0, 0, 0, 0},
+    {"Faction", "GetStolenItemValueCrime", kRead, 0, 0, 0, 0},
+    {"Faction", "GetStolenItemValueNoCrime", kRead, 0, 0, 0, 0},
     {"Faction", "IsFactionInCrimeGroup", kRead, kPS, 0, 0, 0},
+    {"Faction", "IsPlayerExpelled", kRead, 0, 0, 0, 0},
     {"Faction", "ModReaction", kWrite, kPX, tModReaction, 0, 0},
+    {"Faction", "SendPlayerToJail", kWrite, 0, 0, 0, 0},
     {"Faction", "SetAlly", kWrite, kPX|kHigh, 0, 0, 0},
     {"Faction", "SetEnemy", kWrite, kPX|kHigh, 0, 0, 0},
     {"Faction", "SetPlayerEnemy", kWrite, kPX|kHigh, 0, 0, 0},
     {"Faction", "SetPlayerExpelled", kWrite, kPX, 0, 0, 0},
     {"Faction", "SetReaction", kWrite, kPX, tSetReaction, 0, 0},
+    {"Form", "GetFormID", kRead, 0, 0, 0, 0},
+    {"Form", "GetGoldValue", kRead, 0, 0, 0, 0},
+    {"Form", "GetWeight", kRead, 0, 0, 0, 0},
     {"Form", "HasKeyword", kRead, 0, 0, pQuest, 0},
+    {"Form", "PlayerKnows", kWrite, 0, 0, 0, 0},
     {"Form", "RegisterForAnimationEvent", kNeutral, kReg, 0, 0, 0},
+    {"Form", "RegisterForLOS", kWrite, 0, 0, 0, 0},
+    {"Form", "RegisterForSingleLOSGain", kWrite, 0, 0, 0, 0},
+    {"Form", "RegisterForSingleLOSLost", kWrite, 0, 0, 0, 0},
+    {"Form", "RegisterForSingleUpdate", kNeutral, 0, 0, 0, 0},
+    {"Form", "RegisterForSingleUpdateGameTime", kNeutral, 0, 0, 0, 0},
+    {"Form", "RegisterForSleep", kWrite, 0, 0, 0, 0},
+    {"Form", "RegisterForTrackedStatsEvent", kWrite, 0, 0, 0, 0},
+    {"Form", "RegisterForUpdate", kNeutral, 0, 0, 0, 0},
+    {"Form", "RegisterForUpdateGameTime", kNeutral, 0, 0, 0, 0},
+    {"Form", "SetPlayerKnows", kOther, 0, 0, 0, 0},
+    {"Form", "SetWeight", kWrite, 0, 0, 0, 0},
     {"Form", "UnregisterForAnimationEvent", kNeutral, kReg, 0, 0, 0},
+    {"Form", "UnregisterForLOS", kWrite, 0, 0, 0, 0},
+    {"Form", "UnregisterForSleep", kWrite, 0, 0, 0, 0},
+    {"Form", "UnregisterForTrackedStatsEvent", kWrite, 0, 0, 0, 0},
+    {"Form", "UnregisterForUpdate", kNeutral, 0, 0, 0, 0},
+    {"Form", "UnregisterForUpdateGameTime", kNeutral, 0, 0, 0, 0},
     {"FormList", "AddForm", kWrite, kPX, 0, 0, 0},
+    {"FormList", "AddForms", kOther, 0, 0, 0, 0},
     {"FormList", "Find", kRead, kPS, 0, 0, 0},
     {"FormList", "GetAt", kRead, kPS, 0, 0, 0},
     {"FormList", "GetSize", kRead, kPS, 0, 0, 0},
     {"FormList", "HasForm", kRead, kPS, 0, 0, 0},
     {"FormList", "RemoveAddedForm", kWrite, kPX, 0, 0, 0},
     {"FormList", "Revert", kWrite, kPX, 0, 0, 0},
+    {"Game", "AddHavokBallAndSocketConstraint", kWrite, 0, 0, 0, 0},
+    {"Game", "AddPerkPoints", kWrite, kPX, 0, 0, 0},
     {"Game", "CalculateFavorCost", kRead, kPS, tFavor, pPlayer, 0},
     {"Game", "ClearTempEffects", kWrite, 0, tQueue, 0, 0},
+    {"Game", "EnableFastTravel", kWrite, kPX, 0, 0, 0},
+    {"Game", "FadeOutGame", kWrite, kPX, 0, 0, 0},
     {"Game", "FastTravel", kWrite, kPX, tArg0, pTeleport, 0},
     {"Game", "FindClosestActor", kRead, kHigh, 0, pFunctor|pTeleport, 0},
     {"Game", "FindClosestReferenceOfAnyTypeInList", kRead, 0, 0, pFunctor, 0},
@@ -906,35 +805,138 @@ constexpr Row kFinal[] = {
     {"Game", "FindRandomReferenceOfType", kRead, 0, tNotProj0, pFunctor, 0},
     {"Game", "ForceFirstPerson", kWrite, kPX, tQueue, 0, 0},
     {"Game", "ForceThirdPerson", kWrite, kPX, tThird, 0, 0},
+    {"Game", "GetForm", kPureKind, 0, 0, 0, 0},
+    {"Game", "GetFormFromFile", kPureKind, 0, 0, 0, 0},
+    {"Game", "GetGameSettingFloat", kRead, 0, 0, 0, 0},
+    {"Game", "GetGameSettingInt", kRead, 0, 0, 0, 0},
     {"Game", "GetGameSettingString", kRead, 0, 0, 0, 0},
+    {"Game", "GetPlayer", kRead, 0, 0, 0, 0},
+    {"Game", "GetPlayerGrabbedRef", kRead, 0, 0, 0, 0},
+    {"Game", "GetPlayersLastRiddenHorse", kRead, 0, 0, 0, 0},
     {"Game", "GetRealHoursPassed", kWrite, kPX, 0, 0, 0},
     {"Game", "GetSunPositionX", kRead, 0, 0, 0, 0},
+    {"Game", "GetSunPositionY", kRead, 0, 0, 0, 0},
+    {"Game", "GetSunPositionZ", kRead, 0, 0, 0, 0},
+    {"Game", "HideTitleSequenceMenu", kWrite, kPX, 0, 0, 0},
     {"Game", "IncrementStat", kWrite, kPX, 0, 0, 0},
+    {"Game", "IsActivateControlsEnabled", kRead, 0, 0, 0, 0},
+    {"Game", "IsCamSwitchControlsEnabled", kRead, 0, 0, 0, 0},
+    {"Game", "IsFastTravelControlsEnabled", kRead, 0, 0, 0, 0},
+    {"Game", "IsFightingControlsEnabled", kRead, 0, 0, 0, 0},
+    {"Game", "IsJournalControlsEnabled", kRead, 0, 0, 0, 0},
+    {"Game", "IsLookingControlsEnabled", kRead, 0, 0, 0, 0},
+    {"Game", "IsMenuControlsEnabled", kRead, 0, 0, 0, 0},
+    {"Game", "IsMovementControlsEnabled", kRead, 0, 0, 0, 0},
+    {"Game", "IsPlayerSungazing", kRead, 0, 0, 0, 0},
+    {"Game", "IsSneakingControlsEnabled", kRead, 0, 0, 0, 0},
+    {"Game", "IsWordUnlocked", kRead, 0, 0, 0, 0},
+    {"Game", "PrecacheCharGen", kWrite, kPX, 0, 0, 0},
+    {"Game", "PrecacheCharGenClear", kWrite, kPX, 0, 0, 0},
+    {"Game", "QueryStat", kWrite, 0, 0, 0, 0},
+    {"Game", "QuitToMainMenu", kWrite, kPX, 0, 0, 0},
+    {"Game", "RemoveHavokConstraints", kWrite, 0, 0, 0, 0},
+    {"Game", "RequestAutosave", kWrite, 0, 0, 0, 0},
     {"Game", "RequestModel", kWrite, 0, 0, 0, 0},
+    {"Game", "RequestSave", kWrite, 0, 0, 0, 0},
     {"Game", "SendWereWolfTransformation", kWrite, kPX|kHigh, 0, 0, 0},
+    {"Game", "SetAllowFlyingMountLandingRequests", kWrite, 0, 0, 0, 0},
     {"Game", "SetBeastForm", kWrite, kPX, 0, 0, 0},
+    {"Game", "SetCameraTarget", kWrite, 0, 0, 0, 0},
+    {"Game", "SetGameSettingString", kOther, 0, 0, 0, 0},
+    {"Game", "SetHudCartMode", kWrite, kPX, 0, 0, 0},
+    {"Game", "SetInChargen", kWrite, 0, 0, 0, 0},
     {"Game", "SetPlayerReportCrime", kWrite, kPX, 0, 0, 0},
+    {"Game", "SetSittingRotation", kWrite, 0, 0, 0, 0},
+    {"Game", "SetSunGazeImageSpaceModifier", kWrite, 0, 0, 0, 0},
     {"Game", "ShakeCamera", kWrite, kPX, tArg0OrNone, pTeleport, 0},
+    {"Game", "ShakeController", kWrite, 0, 0, 0, 0},
+    {"Game", "ShowLimitedRaceMenu", kWrite, kPX, 0, 0, 0},
+    {"Game", "ShowRaceMenu", kWrite, kPX, 0, 0, 0},
     {"Game", "ShowTitleSequenceMenu", kWrite, kPX, 0, 0, 0},
+    {"Game", "ShowTrainingMenu", kWrite, kPX, 0, 0, 0},
+    {"Game", "StartTitleSequence", kWrite, kPX, 0, 0, 0},
     {"Game", "TeachWord", kWrite, kPX, tTeachWord, 0, 0},
     {"Game", "UnlockWord", kWrite, kPX, tUnlockWord, 0, 0},
+    {"Game", "UsingGamepad", kWrite, 0, 0, 0, 0},
+    {"GlobalVariable", "GetValue", kPureKind, 0, 0, 0, 0},
+    {"ImageSpaceModifier", "Apply", kWrite, kPX, 0, 0, 0},
+    {"ImageSpaceModifier", "ApplyCrossFade", kWrite, kPX, 0, 0, 0},
+    {"ImageSpaceModifier", "PopTo", kWrite, kPX, 0, 0, 0},
+    {"ImageSpaceModifier", "Remove", kWrite, kPX, 0, 0, 0},
+    {"ImageSpaceModifier", "RemoveCrossFade", kWrite, kPX, 0, 0, 0},
+    {"Ingredient", "IsHostile", kRead, 0, 0, 0, 0},
+    {"Ingredient", "LearnAllEffects", kWrite, kPX, 0, 0, 0},
+    {"Ingredient", "LearnEffect", kWrite, kPX, 0, 0, 0},
+    {"Ingredient", "LearnNextEffect", kWrite, kPX, 0, 0, 0},
+    {"Keyword", "SendStoryEvent", kWrite, 0, 0, 0, 0},
+    {"Keyword", "SendStoryEventAndWait", kWrite, 0, 0, 0, 0},
     {"LeveledActor", "AddForm", kWrite, kPX, 0, 0, 0},
+    {"LeveledActor", "GetNthCount", kOther, 0, 0, 0, 0},
+    {"LeveledActor", "GetNthForm", kOther, 0, 0, 0, 0},
+    {"LeveledActor", "GetNthLevel", kOther, 0, 0, 0, 0},
+    {"LeveledActor", "GetNumForms", kOther, 0, 0, 0, 0},
     {"LeveledActor", "Revert", kWrite, kPX, 0, 0, 0},
+    {"LeveledActor", "SetNthCount", kOther, 0, 0, 0, 0},
+    {"LeveledActor", "SetNthLevel", kOther, 0, 0, 0, 0},
     {"LeveledItem", "AddForm", kWrite, kPX, 0, 0, 0},
+    {"LeveledItem", "GetNthCount", kOther, 0, 0, 0, 0},
+    {"LeveledItem", "GetNthForm", kOther, 0, 0, 0, 0},
+    {"LeveledItem", "GetNthLevel", kOther, 0, 0, 0, 0},
+    {"LeveledItem", "GetNumForms", kOther, 0, 0, 0, 0},
     {"LeveledItem", "Revert", kWrite, kPX, 0, 0, 0},
+    {"LeveledItem", "SetNthCount", kOther, 0, 0, 0, 0},
+    {"LeveledItem", "SetNthLevel", kOther, 0, 0, 0, 0},
+    {"Light", "GetWarmthRating", kRead, 0, 0, 0, 0},
+    {"Location", "GetKeywordData", kRead, kPS, 0, 0, 0},
     {"Location", "GetRefTypeAliveCount", kRead, 0, 0, pKill|pFunctor, 0},
     {"Location", "GetRefTypeDeadCount", kRead, 0, 0, pKill|pFunctor, 0},
+    {"Location", "HasCommonParent", kRead, 0, 0, 0, 0},
     {"Location", "HasRefType", kRead, kPS, 0, pKill|pFunctor|pQuest, 0},
+    {"Location", "IsChild", kRead, 0, 0, 0, 0},
+    {"Location", "IsCleared", kRead, 0, 0, 0, 0},
     {"Location", "IsLoaded", kRead, 0, 0, pTeleport, 0},
+    {"Location", "SetCleared", kWrite, kPX, 0, 0, 0},
     {"Location", "SetKeywordData", kWrite, kPX, tKeywordData, 0, 0},
     {"LocationAlias", "Clear", kOther, kPX, 0, 0, oVanilla},
     {"LocationAlias", "ForceLocationTo", kOther, kPX, 0, 0, oVanilla},
+    {"LocationAlias", "GetLocation", kPureKind, 0, 0, 0, 0},
+    {"MagicEffect", "GetAssociatedSkill", kRead, 0, 0, 0, 0},
+    {"Math", "Ceiling", kPureKind, 0, 0, 0, 0},
+    {"Math", "DegreesToRadians", kPureKind, 0, 0, 0, 0},
+    {"Math", "Floor", kPureKind, 0, 0, 0, 0},
+    {"Math", "RadiansToDegrees", kPureKind, 0, 0, 0, 0},
+    {"Math", "abs", kPureKind, 0, 0, 0, 0},
+    {"Math", "acos", kPureKind, 0, 0, 0, 0},
+    {"Math", "asin", kPureKind, 0, 0, 0, 0},
+    {"Math", "atan", kPureKind, 0, 0, 0, 0},
+    {"Math", "cos", kPureKind, 0, 0, 0, 0},
+    {"Math", "pow", kPureKind, 0, 0, 0, 0},
+    {"Math", "sin", kPureKind, 0, 0, 0, 0},
+    {"Math", "sqrt", kPureKind, 0, 0, 0, 0},
+    {"Math", "tan", kPureKind, 0, 0, 0, 0},
+    {"Message", "ResetHelpMessage", kWrite, kPX, 0, 0, 0},
     {"Message", "Show", kWrite, kPX, tMessage, 0, 0},
+    {"Message", "ShowAsHelpMessage", kWrite, kPX, 0, 0, 0},
+    {"MiscUtil", "SetFreeCameraState", kOther, 0, 0, 0, 0},
+    {"MiscUtil", "ToggleFreeCamera", kOther, 0, 0, 0, 0},
+    {"MusicType", "Add", kWrite, kPX, 0, 0, 0},
+    {"MusicType", "Remove", kWrite, kPX, 0, 0, 0},
+    {"ObjectReference", "AddDependentAnimatedObjectReference", kWrite, 0, 0, 0, 0},
+    {"ObjectReference", "AddToMap", kWrite, kPX, 0, 0, 0},
+    {"ObjectReference", "ApplyHavokImpulse", kWrite, 0, 0, 0, 0},
+    {"ObjectReference", "BlockActivation", kWrite, 0, 0, 0, 0},
     {"ObjectReference", "CalculateEncounterLevel", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "CanFastTravelToMarker", kRead, 0, 0, 0, 0},
     {"ObjectReference", "CreateDetectionEvent", kWrite, kPX, tSelf, 0, 0},
+    {"ObjectReference", "DamageObject", kWrite, 0, 0, 0, 0},
     {"ObjectReference", "Delete", kWrite, kPX, tQueueSelf, 0, oFunctor},
     {"ObjectReference", "DisableNoWait", kOther, 0, 0, 0, oFunctor|oVanilla},
+    {"ObjectReference", "DropObject", kWrite, 0, 0, 0, 0},
+    {"ObjectReference", "EnableFastTravel", kWrite, kPX, 0, 0, 0},
     {"ObjectReference", "EnableNoWait", kOther, 0, 0, 0, oFunctor|oVanilla},
+    {"ObjectReference", "ForceAddRagdollToWorld", kWrite, 0, 0, 0, 0},
+    {"ObjectReference", "ForceRemoveRagdollFromWorld", kWrite, 0, 0, 0, 0},
+    {"ObjectReference", "GetActorOwner", kRead, 0, 0, 0, 0},
     {"ObjectReference", "GetAllItemsCount", kRead, kPS, 0, pKill, 0},
     {"ObjectReference", "GetAngleX", kRead, 0, 0, pTeleport, 0},
     {"ObjectReference", "GetAngleY", kRead, 0, 0, pTeleport, 0},
@@ -942,27 +944,46 @@ constexpr Row kFinal[] = {
     {"ObjectReference", "GetAnimationVariableBool", kRead, 0, tSelf3D, 0, 0},
     {"ObjectReference", "GetAnimationVariableFloat", kRead, 0, tSelf3D, 0, 0},
     {"ObjectReference", "GetAnimationVariableInt", kRead, 0, tSelf3D, 0, 0},
+    {"ObjectReference", "GetBaseObject", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "GetCurrentDestructionStage", kRead, 0, 0, 0, 0},
     {"ObjectReference", "GetCurrentLocation", kRead, 0, tRefCell, pTeleport, 0},
     {"ObjectReference", "GetCurrentScene", kRead, kExtra, 0, pKill|pQuest, 0},
     {"ObjectReference", "GetDistance", kRead, 0, tDistance, pSelf|pArg0|pTeleport, 0},
     {"ObjectReference", "GetEditorLocation", kRead, 0, tEditorLoc, pSelf, 0},
+    {"ObjectReference", "GetFactionOwner", kRead, 0, 0, 0, 0},
     {"ObjectReference", "GetHeadingAngle", kRead, 0, tDistance, pSelf|pArg0|pTeleport, 0},
     {"ObjectReference", "GetItemCount", kRead, kPS, 0, 0, 0},
     {"ObjectReference", "GetItemHealthPercent", kRead, kExtra, 0, 0, 0},
+    {"ObjectReference", "GetKey", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "GetLinkedRef", kRead, 0, 0, 0, 0},
     {"ObjectReference", "GetLockLevel", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "GetNthLinkedRef", kRead, 0, 0, 0, 0},
     {"ObjectReference", "GetOpenState", kRead, 0, tSelf, pSelf, 0},
     {"ObjectReference", "GetParentCell", kRead, 0, 0, pTeleport, 0},
     {"ObjectReference", "GetPositionX", kRead, 0, 0, pSelf|pTeleport, 0},
     {"ObjectReference", "GetPositionY", kRead, 0, 0, pSelf|pTeleport, 0},
     {"ObjectReference", "GetPositionZ", kRead, 0, 0, pSelf|pTeleport, 0},
+    {"ObjectReference", "GetScale", kRead, 0, 0, 0, 0},
     {"ObjectReference", "GetTriggerObjectCount", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "GetVoiceType", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "GetWorldSpace", kRead, 0, 0, 0, 0},
     {"ObjectReference", "HasEffectKeyword", kRead, 0, 0, pSpell, 0},
     {"ObjectReference", "HasNode", kRead, kProc, tSelf3D, pSelf, 0},
+    {"ObjectReference", "HasRefType", kRead, 0, 0, 0, 0},
     {"ObjectReference", "IgnoreFriendlyHits", kWrite, kPX, tSelf, 0, 0},
+    {"ObjectReference", "Is3DLoaded", kRead, 0, 0, 0, 0},
     {"ObjectReference", "IsActivateChild", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "IsActivationBlocked", kRead, 0, 0, 0, 0},
     {"ObjectReference", "IsContainerEmpty", kRead, kPS, 0, pKill, 0},
+    {"ObjectReference", "IsDeleted", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "IsDisabled", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "IsFurnitureInUse", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "IsFurnitureMarkerInUse", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "IsIgnoringFriendlyHits", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "IsInDialogueWithPlayer", kRead, 0, 0, 0, 0},
     {"ObjectReference", "IsLockBroken", kRead, 0, tLockBroken, pPerk|pPlayer, 0},
     {"ObjectReference", "IsLocked", kRead, 0, 0, 0, 0},
+    {"ObjectReference", "IsMapMarkerVisible", kRead, 0, 0, 0, 0},
     {"ObjectReference", "Lock", kWrite, kPX, tLock, 0, 0},
     {"ObjectReference", "MoveTo", kWrite, 0, 0, pSelf|pArg0|pTeleport, 0},
     {"ObjectReference", "MoveToInteractionLocation", kWrite, 0, tArg03D, pArg0|pTeleport, 0},
@@ -976,6 +997,8 @@ constexpr Row kFinal[] = {
     {"ObjectReference", "RemoveAllStolenItems", kWrite, kPX, tRemoveAll, 0, 0},
     {"ObjectReference", "RemoveDependentAnimatedObjectReference", kWrite, 0, tDependent, 0, 0},
     {"ObjectReference", "RemoveItem", kWrite, 0, 0, pSelf, 0},
+    {"ObjectReference", "Reset", kWrite, 0, 0, 0, 0},
+    {"ObjectReference", "SetActorCause", kWrite, kPX, 0, 0, 0},
     {"ObjectReference", "SetActorOwner", kWrite, kPX, tNpc0, 0, 0},
     {"ObjectReference", "SetAngle", kWrite, 0, 0, pSelf|pTeleport, 0},
     {"ObjectReference", "SetAnimationVariableBool", kWrite, 0, tSelf, 0, 0},
@@ -987,7 +1010,12 @@ constexpr Row kFinal[] = {
     {"ObjectReference", "SetMotionType", kWrite, 0, 0, pSelf, 0},
     {"ObjectReference", "SetNoFavorAllowed", kWrite, kPX, tNone, 0, 0},
     {"ObjectReference", "SetPosition", kWrite, 0, 0, pSelf|pTeleport, 0},
+    {"ObjectReference", "SetScale", kWrite, 0, 0, 0, 0},
+    {"ObjectReference", "TetherToHorse", kWrite, 0, 0, 0, 0},
     {"ObjectReference", "WaitForAnimationEvent", kNeutral, kReg, 0, 0, 0},
+    {"Package", "GetOwningQuest", kRead, 0, 0, 0, 0},
+    {"Package", "GetTemplate", kRead, 0, 0, 0, 0},
+    {"Potion", "IsHostile", kRead, 0, 0, 0, 0},
     {"Quest", "CompleteAllObjectives", kWrite, kPX, tQuestSinks, 0, 0},
     {"Quest", "CompleteQuest", kWrite, kPX, tQuestSinks, 0, 0},
     {"Quest", "FailAllObjectives", kWrite, kPX, tQuestSinks, 0, 0},
@@ -1004,28 +1032,57 @@ constexpr Row kFinal[] = {
     {"Quest", "IsStopped", kRead, 0, 0, pQuest, 0},
     {"Quest", "IsStopping", kRead, 0, tQuestClean, pQuest, 0},
     {"Quest", "Reset", kOther, 0, 0, 0, oQuest},
+    {"Quest", "SetActive", kWrite, kPX, 0, 0, 0},
     {"Quest", "SetObjectiveCompleted", kWrite, kPX, tQuestSinks, 0, 0},
     {"Quest", "SetObjectiveDisplayed", kWrite, kPX, tQuestSinks, 0, 0},
     {"Quest", "SetObjectiveFailed", kWrite, kPX, tQuestSinks, 0, 0},
     {"Quest", "Stop", kWrite, kPX, 0, 0, oQuest},
     {"Quest", "UpdateCurrentInstanceGlobal", kWrite, kPX, 0, pQuest, 0},
+    {"ReferenceAlias", "Clear", kOther, 0, 0, 0, 0},
+    {"ReferenceAlias", "ForceRefTo", kOther, 0, 0, 0, 0},
+    {"ReferenceAlias", "GetReference", kPureKind, 0, 0, 0, 0},
+    {"Scene", "GetOwningQuest", kRead, 0, 0, 0, 0},
+    {"Scene", "IsActionComplete", kRead, 0, 0, 0, 0},
+    {"Scene", "IsPlaying", kRead, 0, 0, 0, 0},
     {"Scene", "Start", kWrite, 0, 0, pQuest, 0},
     {"ShaderParticleGeometry", "Remove", kWrite, kProc, 0, 0, 0},
+    {"Sound", "SetInstanceVolume", kWrite, 0, 0, 0, 0},
+    {"Sound", "StopInstance", kWrite, 0, 0, 0, 0},
     {"SoundCategory", "Mute", kWrite, kPX, tSoundCat, 0, 0},
     {"SoundCategory", "Pause", kWrite, kPX, tSoundCat, 0, 0},
     {"SoundCategory", "SetFrequency", kWrite, kPX, 0, 0, 0},
     {"SoundCategory", "SetVolume", kWrite, kPX, 0, 0, 0},
     {"SoundCategory", "UnMute", kWrite, kPX, tSoundCat, 0, 0},
     {"SoundCategory", "UnPause", kWrite, kPX, tSoundCat, 0, 0},
+    {"Spell", "IsHostile", kRead, 0, 0, 0, 0},
+    {"Spell", "Preload", kWrite, kPX, 0, 0, 0},
+    {"Topic", "Add", kWrite, 0, 0, 0, 0},
+    {"TopicInfo", "GetOwningQuest", kRead, 0, 0, 0, 0},
+    {"UI", "CloseCustomMenu", kOther, 0, 0, 0, 0},
+    {"UI", "OpenCustomMenu", kOther, 0, 0, 0, 0},
     {"Utility", "GetCurrentGameTime", kRead, 0, 0, 0, 0},
+    {"Utility", "GetCurrentRealTime", kRead, 0, 0, 0, 0},
+    {"Utility", "IsInMenuMode", kRead, 0, 0, 0, 0},
+    {"Utility", "RandomFloat", kRead, 0, 0, 0, 0},
+    {"Utility", "RandomInt", kRead, 0, 0, 0, 0},
+    {"Utility", "SetINIBool", kWrite, 0, 0, 0, 0},
+    {"Utility", "SetINIFloat", kWrite, 0, 0, 0, 0},
+    {"Utility", "SetINIInt", kWrite, 0, 0, 0, 0},
+    {"Utility", "Wait", kNeutral, 0, tWaitPos, 0, 0},
+    {"Utility", "WaitGameTime", kNeutral, 0, tWaitPos, 0, 0},
+    {"Utility", "WaitMenuMode", kNeutral, 0, tWaitPos, 0, 0},
+    {"VisualEffect", "Stop", kWrite, 0, 0, 0, 0},
     {"Weapon", "Fire", kWrite, 0, tQueue, 0, 0},
     {"Weather", "FindWeather", kRead, 0, 0, pWeather|pTeleport, 0},
+    {"Weather", "ForceActive", kWrite, 0, 0, 0, 0},
+    {"Weather", "GetClassification", kRead, 0, 0, 0, 0},
     {"Weather", "GetCurrentWeather", kRead, 0, 0, pWeather|pTeleport, 0},
     {"Weather", "GetCurrentWeatherTransition", kRead, 0, 0, pWeather|pTeleport, 0},
     {"Weather", "GetOutgoingWeather", kRead, 0, 0, pWeather|pTeleport, 0},
     {"Weather", "GetSkyMode", kRead, 0, 0, pTeleport, 0},
     {"Weather", "ReleaseOverride", kWrite, kPX, 0, pWeather, 0},
-    {"Weather", "SetActive", kWrite, kPX, tSky, 0, 0}};
+    {"Weather", "SetActive", kWrite, kPX, tSky, 0, 0},
+};
 // Open addressing, written only before g_ready; about 540 natives marked (every table, 10 Dec), so 2048 slots keep the
 // probe short and never full (a full table would loop for ever in AddKind: the pvm-23 startup hang at 512 slots).
 KindSlot g_kinds[2048];
@@ -1065,7 +1122,7 @@ void Stop(const char* why) {
 // The order ledger: a script's own read must see its own earlier write. Many writers only post their work (the task
 // queue 006595D0, functors, the story teller, the player's teleport request), which the main thread applies after
 // the section; in vanilla the script's next call waits for the next frame's message slice and sees it. So once a
-// stack runs a native that may write (any native but PIN's reads, waits and registrations and kPure) it is marked
+// stack runs a native that may write (any native but kRows' reads, neutral rows and kPureKind) it is marked
 // until the posted work is applied, and its PIN-marked reads and writes queue meanwhile, as in vanilla. NativeCall
 // marks it when the native runs, whichever way it got there (inline, queued for the object's lock or the callable
 // test, suspended in the slice, a loaded save's re-queued stack).
@@ -1534,14 +1591,10 @@ bool InstallCheck() {
     return true;
 }
 
-// --- the mark recorder; WritersAB (measuring): the new marks flipped in one launch -----------------------------------
+// --- the mark recorder ------------------------------------------------------------------------------------------
 // While Install marks, a stub at 01446280's call of the IFunction's slot +0xA0 (01446483, call [rax+0xA0]; a call site
 // only slot 25 uses, and it also sees SKSE's natives, whose own slot +0xA0 never reaches the game's 0143DBF0) records
-// each IFunction marked: all go to g_kinds (the check), and with WritersAB kWriters and kRegister from kRegisterAB
-// also to g_abFns. Then the game's
-// bytes return and a thread stores those functions' callable byte +0x41 (read at 0144E990) every s seconds, logging
-// writers=<0|1> qpc= time=. A store races one call's choice between inline and queued, both safe; slot 25 is never
-// called again. The first arm is WritersABOnFirst's.
+// each IFunction marked for g_kinds (the check). Then the game's bytes return; slot 25 is never called again.
 volatile uintptr_t g_setFn = 0;
 HMODULE g_skseModule = nullptr;
 // The IFunction's code is the game's or SKSE's, the code the audit read; another plugin's replacement is not marked.
@@ -1550,27 +1603,6 @@ bool Audited(uintptr_t fn) {
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(Read<uintptr_t>(fn)), &m);
     return m && (reinterpret_cast<uintptr_t>(m) == g_exe || m == g_skseModule);
-}
-uintptr_t g_abFns[64];
-int g_abCount = 0;
-volatile LONG g_writers = 1;
-void SetWriters(LONG on) {
-    if (g_stopped) on = 0;
-    InterlockedExchange(&g_writers, on);
-    for (int i = 0; i < g_abCount; ++i)
-        *reinterpret_cast<volatile uint8_t*>(g_abFns[i] + 0x41) = static_cast<uint8_t>(on);
-    if (on && g_stopped) Unmark();  // a stop during the stores above
-}
-DWORD WINAPI WritersLoop(void* s) {
-    for (;;) {
-        LARGE_INTEGER q;
-        QueryPerformanceCounter(&q);
-        SYSTEMTIME t;
-        GetLocalTime(&t);
-        Line("writers=%ld qpc=%lld time=%02u:%02u:%02u", g_writers, q.QuadPart, t.wHour, t.wMinute, t.wSecond);
-        Sleep(static_cast<DWORD>(reinterpret_cast<uintptr_t>(s)) * 1000);
-        SetWriters(!g_writers);
-    }
 }
 // on: the stub in place (false when 01446483 is not the game's call or no stub page); else the game's bytes back. The
 // 6-byte call spans two qwords; only Install's thread runs 01446280 while the stub is in, so two stores serve.
@@ -1614,22 +1646,14 @@ void Install() {
     // Marks only with the recorder (Capture) and the overlap check (InstallCheck) in place.
     // Marks also need the section flag (RoundsJob in the job slot, swapped at load).
     const bool job = Read<uintptr_t>(g_exe + 0x2011A90) == reinterpret_cast<uintptr_t>(&RoundsJob);
-    const bool asked = !pt && on("FastMode", 1), recorder = asked && job && g_callHooked && Capture(true),
+    const bool asked = !pt && on("FastMode", 1), recorder = asked && job && g_callHooked && g_pushHooked && Capture(true),
                fast = recorder && InstallCheck();
     if (recorder && !fast) Capture(false);
     if (asked && !fast)
         Line("FastMode: off, no VM update job, call hook, mark recorder or overlap check (02011A90, 0144EAF2, 01446483 "
              "or 0144E988/0144E990 is not the game's, or no stub page)");
-    const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
-               actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
-               writers = fast && on("TaskletWriters", 1),
-               cheapReads = fast && on("TaskletCheapReads", 1),
-               parity = actorReads && on("TaskletParity", 1), audited = fast && on("TaskletAudited", 1),
-               final = audited && actorReads && g_pushHooked,  // kFinal: the pending set
-               rollover = on("Rollover", 1);  // parity needs the guard
-    Line("FastMode=%d TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d "
-         "TaskletWriters=%d TaskletCheapReads=%d TaskletParity=%d TaskletAudited=%d (rows with guards %d) Rollover=%d", fast,
-         tasklets, registrations, actorReads, latent, writers, cheapReads, parity, audited, final, rollover);
+    const bool rollover = on("Rollover", 1);
+    Line("FastMode=%d Rollover=%d", fast, rollover);
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(g_exe + reinterpret_cast<const IMAGE_DOS_HEADER*>(g_exe)->e_lfanew);
     g_imageEnd = g_exe + nt->OptionalHeader.SizeOfImage;
     g_player = reinterpret_cast<uintptr_t (*)(uint32_t)>(g_exe + 0x1E01A0)(0x14);
@@ -1641,66 +1665,31 @@ void Install() {
     else Line("OffThreadLog=0: left");
     if (const UINT cap = Ini("DumpStackCap", 500); !noDumps && cap) InstallDumpCap(cap);  // 0: the game's own dump
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
-    const UINT ab = Ini("WritersAB", 0);
     // Two passes: the first records each row's function and kind with the row marked false (queued, the safe state;
     // kPure rows stay true), so the check knows every kind before the second pass marks a row callable.
-    // abFrom: the rows WritersAB flips; guard: PIN's lock around the call (kPX, kPS)
-    // A kOther row from kFinal only records its function's posts: marked as the game marks it (oVanilla: callable).
-    const auto mark = [&](const auto& table, uint8_t kind, bool callable, size_t abFrom = SIZE_MAX, uint8_t guard = 0,
-                          uint8_t test = 0, uint16_t pend = 0, uint8_t post = 0) {
-        for (size_t i = 0; i < std::size(table); ++i) {
+    const auto mark = [&](bool callable) {
+        for (const Row& r : kRows) {
             g_setFn = 0;
-            const bool on = kind == kOther && post ? callable && post & oVanilla : callable || kind == kPureKind;
-            reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], on);
+            const bool on = r.kind == kOther ? callable && r.post & oVanilla : callable || r.kind == kPureKind;
+            reinterpret_cast<Mark>(vt[25])(g_vm, r.script, "", r.name, on);
             if (g_setFn && !Audited(g_setFn)) {  // queued, as the first pass set it
-                if (on) reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], false),
-                    Line("mark: %s.%s is another plugin's code: it queues", table[i][0], table[i][1]);
+                if (on) reinterpret_cast<Mark>(vt[25])(g_vm, r.script, "", r.name, false),
+                    Line("mark: %s.%s is another plugin's code: it queues", r.script, r.name);
                 continue;
             }
-            if (!callable && !g_setFn) Line("mark: %s.%s not found", table[i][0], table[i][1]);
-            if (callable || !g_setFn || (kind == kOther && !post)) continue;  // kOther: kSerial, unmarked for good
-            AddKind({g_setFn, kind, guard, test, static_cast<uint8_t>(post & ~oVanilla), pend});
-            if (ab && i >= abFrom && g_abCount < static_cast<int>(std::size(g_abFns))) g_abFns[g_abCount++] = g_setFn;
+            if (!callable && !g_setFn) Line("mark: %s.%s not found", r.script, r.name);
+            if (callable) g_marks += on && r.kind != kPureKind, g_unmarks += r.kind == kOther && !r.post;
+            if (callable || !g_setFn || (r.kind == kOther && !r.post)) continue;
+            AddKind({g_setFn, r.kind, r.guard, r.test, static_cast<uint8_t>(r.post & ~oVanilla), r.pend});
         }
-        if (callable) g_marks += static_cast<int>(std::size(table));
     };
-    // kSerial also keeps SKSE's FormList.AddForms (callable from tasklets) off FormList.Find's tasklet (TaskletAudited).
-    if (actorReads || audited) mark(kSerial, kOther, false), g_unmarks += static_cast<int>(std::size(kSerial));
-    const auto each = [&](bool callable) {
-        if (fast) mark(kPure, kPureKind, callable);
-        if (tasklets) mark(kTasklet, kRead, callable);
-        if (registrations) mark(kRegister, kNeutral, callable, kRegisterAB);
-        if (latent) mark(kWaits, kNeutral, callable, SIZE_MAX, 0, tWaitPos), mark(kLatent, kNeutral, callable);
-        if (writers) mark(kWriters, kWrite, callable, 0);
-        if (cheapReads) mark(kCheapReads, kRead, callable);
-        if (parity) mark(kParity, kRead, callable);
-        if (audited)
-            mark(kAuditReads, kRead, callable), mark(kAuditWrites, kWrite, callable), mark(kAuditWrites1b, kWrite, callable),
-                mark(kLedgerReads, kRead, callable), mark(kLedgerWrites, kWrite, callable);
-        if (audited && actorReads)
-            mark(kLockWrites, kWrite, callable, SIZE_MAX, kPX), mark(kLockReads, kRead, callable, SIZE_MAX, kPS);
-        if (final)
-            for (const Row* r = std::begin(kFinal); r != std::end(kFinal); ++r) {
-                const char* row[1][2] = {{r->script, r->name}};
-                mark(row, r->kind, callable, SIZE_MAX, r->guard, r->test, r->pend, r->post);
-            }
-    };
-    each(false);
-    g_ready = fast;  // off: the call and push hooks pass straight through (no ledger lock, no pending set)
-    each(true);
-    if (fast) g_marks -= static_cast<int>(std::size(kPure));
-    Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
-    if (fast) Capture(false);
-    if (ab && !fast) Line("WritersAB: skipped with FastMode off");
-    if (ab && fast) {
-        SetWriters(Ini("WritersABOnFirst", 0) ? 1 : 0);
-        LARGE_INTEGER f;
-        QueryPerformanceFrequency(&f);
-        Line("WritersAB=%u: %d functions flipped qpf=%lld", ab, g_abCount, f.QuadPart);
-        const auto period = reinterpret_cast<void*>(static_cast<uintptr_t>(ab));
-        if (const HANDLE t = CreateThread(nullptr, 0, &WritersLoop, period, 0, nullptr))
-            CloseHandle(t);
+    if (fast) {
+        mark(false);
+        g_ready = true;  // off: the call and push hooks pass straight through (no ledger lock, no pending set)
+        mark(true);
+        Capture(false);
     }
+    Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_msPerTick = 1000.0 / static_cast<double>(f.QuadPart);
@@ -1795,10 +1784,9 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     else if (*slot != g_exe + 0x6D2CD0) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
     else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
     if (Ini("FastMode", 1) && !(g_callHooked = HookNativeCall())) Line("0144EAF2 is not AttemptFunctionCall's native call: FastMode off");
-    // The guarded rows' hook only when their switches are on: off, the game's code stays as it is.
-    if (Ini("FastMode", 1) && Ini("TaskletAudited", 1) && Ini("TaskletActorReads", 1)) {
+    if (Ini("FastMode", 1) && g_callHooked) {
         g_pushHooked = CallSite(0x659699, "\x48\x8B\x01\x48\x8B\xD6\xFF\x50\x08", 9, "\x48\x8B\xD6", 3, reinterpret_cast<void*>(&Push));
-        if (!g_pushHooked) Line("00659699 is not the game's task-queue push: the guarded rows off");
+        if (!g_pushHooked) Line("00659699 is not the game's task-queue push: FastMode off");
     }
     return true;
 }

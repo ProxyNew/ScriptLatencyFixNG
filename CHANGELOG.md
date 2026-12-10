@@ -10,6 +10,9 @@
   after the script update). FastMode=0 now installs neither its job swap nor the native-call hook, and with FastMode
   off nothing runs per call. TaskletFunctors removed: its functions are in the main table. DumpStackCap=0 leaves the
   game's own dump. The sound-condition hook (00325D1C) is gone: only script threads take the plugin's lock.
+  One table and one switch: every Tasklet* switch and WritersAB are removed; FastMode covers all 492 moved functions
+  (285 behind checks). FastMode needs the task-queue push hook too. Another plugin writing over the three patches
+  FastMode rests on (seen when a save loads or a new game starts) turns its marks off for the session.
 - 0.7.0. A script now always sees its own earlier changes. Many game functions only hand their change to the game,
   which applies it after the script update; a function moved to run at once could read the old state (IsInFaction
   after the script's own AddToFaction, IsDead after Kill, HasMagicEffectWithKeyword after RemoveSpell, IsStopping
