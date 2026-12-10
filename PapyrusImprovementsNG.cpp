@@ -1462,7 +1462,9 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     const uint8_t kind = slot.kind;
     if (kind == kPureKind) return true;
     if (kind == kOther) return true;
-    if (!g_inSection) return false;
+    // The game's task posts run inline while 020130B8 is 0 (a data reload, 001B9AB0 l.79-479; exit, 00641C60 l.26):
+    // then nothing runs inline here.
+    if (!g_inSection || !Read<uint8_t>(g_exe + 0x20130B8)) return false;
     if (const int v = UpdateBeside()) {
         if (v == 1) InterlockedIncrement64(&g_frozen);
         else InterlockedIncrement64(&g_overlap), Stop("overlap: the VM update ran beside a tasklet call");
