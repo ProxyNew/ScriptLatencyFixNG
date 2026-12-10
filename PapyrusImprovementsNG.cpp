@@ -87,7 +87,7 @@ DWORD WINAPI CountsLoop(void*) {
              g_refused[tAvCur] + g_refused[tAvMax] + g_refused[tAvPct] + g_refused[tDistance]);
         char b[512];
         int at = 0;
-        for (int t = 1; t < kTests; ++t) at += sprintf_s(b + at, sizeof b - at, " %lld", g_refused[t]);
+        for (int t = 1; t < kTests; ++t) at += _snprintf_s(b + at, sizeof b - at, _TRUNCATE, " %lld", g_refused[t]);
         Line("2d refused (by test, TestOk order):%s", b);
     }
 }
@@ -1456,7 +1456,7 @@ bool PendOk(uint16_t p, uintptr_t rbp) {
 // no write pending; else it queues (the vanilla path). NativeCall records the writes.
 bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     const bool r = reinterpret_cast<bool (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98))(fn);
-    if (!g_ready || g_stopped || !r) return r;
+    if (!g_ready || !r) return r;
     // ScriptFunction::CanBeCalledFromTasklets 014796D0 (mov al,1): a script function, whose natives are checked
     // one by one.
     if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) == g_exe + 0x14796D0) return true;
@@ -1464,6 +1464,7 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     const uint8_t kind = slot.kind;
     if (kind == kPureKind) return true;
     if (kind == kOther) return true;
+    if (g_stopped) return false;  // a Stop (overlap, full ledger): PIN's marks are refused before Unmark clears them
     // The game's task posts run inline while 020130B8 is 0 (a data reload, 001B9AB0 l.79-479; exit, 00641C60 l.26):
     // then nothing runs inline here.
     if (!g_inSection || !Read<uint8_t>(g_exe + 0x20130B8)) return false;
@@ -1638,7 +1639,7 @@ void Install() {
             }
     };
     each(false);
-    g_ready = true;
+    g_ready = fast;  // off: the call and push hooks pass straight through (no ledger lock, no pending set)
     each(true);
     if (fast) g_marks -= static_cast<int>(std::size(kPure));
     Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
@@ -1729,24 +1730,25 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         return false;
     }
     Line("Papyrus Improvements NG 0.8.0 for Skyrim SE 1.6.1170");
-    // The VM update job: swapped here, before WinMain copies the job table slot into its job list, for the section
-    // flag.
-    auto* slot = reinterpret_cast<uintptr_t*>(g_exe + 0x2011A90);
-    uintptr_t prev = 0;
-    g_job = reinterpret_cast<Job>(g_exe + 0x6D2CD0);
-    if (*slot != g_exe + 0x6D2CD0) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
-    else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
-    if (!(g_callHooked = HookNativeCall())) Line("0144EAF2 is not AttemptFunctionCall's native call: FastMode off");
-    // The guarded rows' hook only when their switches are on: off, the game's code stays as it is.
-    if (Ini("FastMode", 1) && Ini("TaskletAudited", 1) && Ini("TaskletActorReads", 1)) {
-        g_pushHooked = CallSite(0x659699, "\x48\x8B\x01\x48\x8B\xD6\xFF\x50\x08", 9, "\x48\x8B\xD6", 3, reinterpret_cast<void*>(&Push));
-        if (!g_pushHooked) Line("00659699 is not the game's task-queue push: the guarded rows off");
-    }
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {
         Line("SKSE's Papyrus or messaging interface is missing: nothing installed");
         return false;
+    }
+    // The VM update job: swapped here, before WinMain copies the job table slot into its job list, for the section
+    // flag.
+    auto* slot = reinterpret_cast<uintptr_t*>(g_exe + 0x2011A90);
+    uintptr_t prev = 0;
+    g_job = reinterpret_cast<Job>(g_exe + 0x6D2CD0);
+    if (!Ini("FastMode", 1)) Line("FastMode=0: the VM update job, the native-call hook and the push hook stay the game's");
+    else if (*slot != g_exe + 0x6D2CD0) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
+    else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
+    if (Ini("FastMode", 1) && !(g_callHooked = HookNativeCall())) Line("0144EAF2 is not AttemptFunctionCall's native call: FastMode off");
+    // The guarded rows' hook only when their switches are on: off, the game's code stays as it is.
+    if (Ini("FastMode", 1) && Ini("TaskletAudited", 1) && Ini("TaskletActorReads", 1)) {
+        g_pushHooked = CallSite(0x659699, "\x48\x8B\x01\x48\x8B\xD6\xFF\x50\x08", 9, "\x48\x8B\xD6", 3, reinterpret_cast<void*>(&Push));
+        if (!g_pushHooked) Line("00659699 is not the game's task-queue push: the guarded rows off");
     }
     return true;
 }
