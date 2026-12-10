@@ -400,7 +400,8 @@ volatile bool g_inSection = false;
 void Stop(const char* why);
 // The patches PIN's marks rely on (the native-call site, the callable test, the task-queue push), as written. Another
 // plugin that writes there after PIN (no known instance) would bypass the locks, the checks or the pending set while
-// the marks stay: each section first compares the bytes, and a change turns PIN's marks off for the session.
+// the marks stay: when a save loads or a new game starts (plugins hook at load), the bytes are compared, and a change
+// turns PIN's marks off for the session.
 struct Ours { uintptr_t at; size_t n; uint8_t b[16]; };
 Ours g_ours[3];
 volatile LONG g_oursN = 0;  // published after the entry is whole: RoundsJob may already run
@@ -410,7 +411,7 @@ void Own(uintptr_t at, size_t n) {
     g_ours[i].at = at, g_ours[i].n = n, memcpy(g_ours[i].b, reinterpret_cast<void*>(at), n);
     InterlockedExchange(&g_oursN, i + 1);
 }
-void RoundsJob(void* a, void* b, void* c, void* d) {
+void CheckOurs() {
     for (LONG i = 0; i < g_oursN; ++i)
         if (memcmp(reinterpret_cast<void*>(g_ours[i].at), g_ours[i].b, g_ours[i].n)) {
             char why[96];
@@ -419,6 +420,8 @@ void RoundsJob(void* a, void* b, void* c, void* d) {
             Stop(why);
             InterlockedExchange(&g_oursN, 0);
         }
+}
+void RoundsJob(void* a, void* b, void* c, void* d) {
     InterlockedIncrement(&g_epoch);
     g_inSection = true;
     g_job(a, b, c, d);
@@ -1722,6 +1725,7 @@ void OnMessage(Message* m) {
         g_dataLoaded = true;
         Install();
     }
+    if (m && (m->type == 3 || m->type == 7)) CheckOurs();  // kPostLoadGame, kNewGame
 }
 }  // namespace
 
