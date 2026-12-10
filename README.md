@@ -1,4 +1,4 @@
-# Whirlwind Scripts - Script Lag Improvements
+# Script Latency Fix NG
 
 An SKSE plugin that makes Skyrim's Papyrus script engine waste less time under heavy script load. It changes how the
 engine schedules its own work; it does not change what any script does, and it stores nothing in saves.
@@ -54,23 +54,23 @@ Every patch is written while the plugins load or the data loads, before any game
 
 ## Install
 
-Copy `WhirlwindScripts.dll` into `Data/SKSE/Plugins`. To turn a switch off, put a `WhirlwindScripts.ini` beside it:
+Copy `ScriptLatencyFixNG.dll` into `Data/SKSE/Plugins`. To turn a switch off, put a `ScriptLatencyFixNG.ini` beside it:
 
 ```
-[WhirlwindScripts]
+[ScriptLatencyFixNG]
 NoStackDumps=1
 Rollover=1
 FastMode=1
 ErrorSkipFormat=1
 ```
 
-The log, `WhirlwindScripts.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
+The log, `ScriptLatencyFixNG.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
 log (beside the DLL when that folder is missing): what was installed, then one counts line a minute.
 
-## Renamed from LeanScripts
+## Renamed
 
-0.4.0 renames the plugin: `WhirlwindScripts.dll`, `WhirlwindScripts.ini` (section `[WhirlwindScripts]`) and
-`WhirlwindScripts.log`. Delete the old LeanScripts DLL, and rename your old ini file and section to keep your settings.
+The plugin was earlier released as LeanScripts. Delete an older LeanScripts DLL, and rename your old ini file and
+section to `ScriptLatencyFixNG.ini` and `[ScriptLatencyFixNG]` to keep your settings.
 
 ## Known limits
 
@@ -113,7 +113,7 @@ Visual Studio 2022 with the C++ x64 tools, then:
 pwsh -NoProfile -File build.ps1
 ```
 
-The plugin lands in `build/WhirlwindScripts.dll`.
+The plugin lands in `build/ScriptLatencyFixNG.dll`.
 
 ## License
 
