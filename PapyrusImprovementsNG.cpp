@@ -397,7 +397,28 @@ Job g_job = nullptr;
 // frame's job also starts a new epoch for the order ledger: Job_Post_process applied the previous frame's tasks.
 volatile LONG g_epoch = 1;
 volatile bool g_inSection = false;
+void Stop(const char* why);
+// The patches PIN's marks rely on (the native-call site, the callable test, the task-queue push), as written. Another
+// plugin that writes there after PIN (no known instance) would bypass the locks, the checks or the pending set while
+// the marks stay: each section first compares the bytes, and a change turns PIN's marks off for the session.
+struct Ours { uintptr_t at; size_t n; uint8_t b[16]; };
+Ours g_ours[3];
+volatile LONG g_oursN = 0;  // published after the entry is whole: RoundsJob may already run
+void Own(uintptr_t at, size_t n) {
+    const LONG i = g_oursN;
+    if (i >= 3) return;
+    g_ours[i].at = at, g_ours[i].n = n, memcpy(g_ours[i].b, reinterpret_cast<void*>(at), n);
+    InterlockedExchange(&g_oursN, i + 1);
+}
 void RoundsJob(void* a, void* b, void* c, void* d) {
+    for (LONG i = 0; i < g_oursN; ++i)
+        if (memcmp(reinterpret_cast<void*>(g_ours[i].at), g_ours[i].b, g_ours[i].n)) {
+            char why[96];
+            _snprintf_s(why, sizeof why, _TRUNCATE, "%08llX was changed by another plugin",
+                        static_cast<unsigned long long>(g_ours[i].at - g_exe));
+            Stop(why);
+            InterlockedExchange(&g_oursN, 0);
+        }
     InterlockedIncrement(&g_epoch);
     g_inSection = true;
     g_job(a, b, c, d);
@@ -1195,6 +1216,7 @@ bool CallSite(uint32_t rva, const char* game, size_t n, const char* pre, size_t 
     memcpy(c, p, n);
     VirtualProtect(c, n, old, &old);
     FlushInstructionCache(GetCurrentProcess(), c, n);
+    Own(reinterpret_cast<uintptr_t>(c), n);
     return true;
 }
 bool HookNativeCall() {
@@ -1504,6 +1526,7 @@ bool InstallCheck() {
     const int32_t rb = static_cast<int32_t>(reinterpret_cast<intptr_t>(sb) - static_cast<intptr_t>(g_exe + 0x144E995));
     memcpy(pb + 1, &rb, 4);
     Store8(0x144E990, pb);
+    Own(g_exe + 0x144E990, 8);
     Line("overlap check and order ledger installed (0144E990)");
     return true;
 }
@@ -1626,9 +1649,9 @@ void Install() {
             g_setFn = 0;
             const bool on = kind == kOther && post ? callable && post & oVanilla : callable || kind == kPureKind;
             reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], on);
-            if (g_setFn && !Audited(g_setFn)) {  // left unmarked, as the first pass set it
-                if (on) reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], false);
-                else Line("mark: %s.%s is another plugin's code: left on the game's route", table[i][0], table[i][1]);
+            if (g_setFn && !Audited(g_setFn)) {  // queued, as the first pass set it
+                if (on) reinterpret_cast<Mark>(vt[25])(g_vm, table[i][0], "", table[i][1], false),
+                    Line("mark: %s.%s is another plugin's code: it queues", table[i][0], table[i][1]);
                 continue;
             }
             if (!callable && !g_setFn) Line("mark: %s.%s not found", table[i][0], table[i][1]);
