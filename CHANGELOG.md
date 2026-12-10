@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Renamed from Papyrus Improvements NG: the DLL, ini and log are now PapyrusTasklets.dll, PapyrusTasklets.ini and
+  PapyrusTasklets.log.
 - Skyrim 1.6.640 and 1.7.104 are supported beside 1.6.1170: one address table per version, the player's
   teleport-request byte per version, and the mark recorder compares only the call it replaces.
 - 0.8.0. Every native function the game's scripts call was decided: 250 run at once behind their own checks (argument
@@ -75,7 +77,7 @@ OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
   instead of a frame later in the main thread's message slice; checked at the call sites 0144E621 and 0144E990, off
   with FastMode=0 (so beside Papyrus Tweaks' native speed-up), and off for the session when the main thread's script update is seen during a
   shared read; while a save freezes the scripts, a read waits as before. SharedReadsAB flips it every N seconds for in-launch A/B runs.
-- New FastMode (on): one switch over every Tasklet* switch and ExtraRounds, Papyrus Improvements NG's own fast mode in
+- New FastMode (on): one switch over every Tasklet* switch and ExtraRounds, the plugin's own fast mode in
   place of Papyrus Tweaks' bSpeedUpNativeCalls. Beside that setting (its jmp at 0144E98D) FastMode is off and the log
   says so: the marks there were no-ops or overrode its exclusions, which made self-paced script loops outrun the VM's
   budget.
@@ -109,8 +111,8 @@ OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
 
 ## 0.4.0
 
-- Renamed from LeanScripts: the plugin is PapyrusImprovementsNG.dll, its settings PapyrusImprovementsNG.ini (section
-  [PapyrusImprovementsNG]) and its log PapyrusImprovementsNG.log. Rename your old ini section and file to keep your settings.
+- Renamed from LeanScripts: the plugin is PapyrusTasklets.dll, its settings PapyrusTasklets.ini (section
+  [PapyrusTasklets]) and its log PapyrusTasklets.log. Rename your old ini section and file to keep your settings.
 - New ErrorSkipFormat: a script error's text and stack trace are not built when Papyrus logging is off and nothing listens.
 - New ErrorRepeatCap (default 10 a second): an error site that repeats more often is counted but not logged; 0 turns it off.
 - The game's code is patched with a single write, so no thread can run a half-written patch.

@@ -1,4 +1,4 @@
-# Papyrus Improvements NG
+# Papyrus Tasklets - Script Lag Improvements
 
 An SKSE plugin that makes Skyrim's Papyrus script engine waste less time under heavy script load. It changes how the
 engine schedules its own work; it does not change what any script does, and it stores nothing in saves.
@@ -50,23 +50,23 @@ Every patch is written while the plugin loads or the data loads, before any game
 
 ## Install
 
-Copy `PapyrusImprovementsNG.dll` into `Data/SKSE/Plugins`. To turn a switch off, put a `PapyrusImprovementsNG.ini` beside it:
+Copy `PapyrusTasklets.dll` into `Data/SKSE/Plugins`. To turn a switch off, put a `PapyrusTasklets.ini` beside it:
 
 ```
-[PapyrusImprovementsNG]
+[PapyrusTasklets]
 NoStackDumps=1
 Rollover=1
 FastMode=1
 ErrorSkipFormat=1
 ```
 
-The log, `PapyrusImprovementsNG.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
+The log, `PapyrusTasklets.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
 log (beside the DLL when that folder is missing): what was installed, then one counts line a minute.
 
 ## Renamed from LeanScripts
 
-0.4.0 renames the plugin: `PapyrusImprovementsNG.dll`, `PapyrusImprovementsNG.ini` (section `[PapyrusImprovementsNG]`) and
-`PapyrusImprovementsNG.log`. Delete the old LeanScripts DLL, and rename your old ini file and section to keep your settings.
+0.4.0 renames the plugin: `PapyrusTasklets.dll`, `PapyrusTasklets.ini` (section `[PapyrusTasklets]`) and
+`PapyrusTasklets.log`. Delete the old LeanScripts DLL, and rename your old ini file and section to keep your settings.
 
 ## Known limits
 
@@ -75,11 +75,11 @@ log (beside the DLL when that folder is missing): what was installed, then one c
   supported yet.
 - Quest stage and running checks may see another script's SetStage, Start or Stop one frame later; a script always sees its own.
 - A game function another plugin has already hooked is skipped, with a log line. No known mod hooks the ones used here.
-- Overlap check (with FastMode): every native PIN marks rests on the game's script update never running beside a
-  script thread. If a PIN-marked call sees it running, every PIN mark turns off for the session and the log says so
+- Overlap check (with FastMode): every native the plugin marks rests on the game's script update never running beside a
+  script thread. If a marked call sees it running, every mark turns off for the session and the log says so
   (overlap); while a save freezes the scripts, that call waits as before (frozen). An update that starts after the
   check is not seen. A save freeze asked and cancelled within one frame while a script thread runs could look like an
-  overlap and turn PIN's marks off for that session (no known instance). If another plugin changed the mark recorder's
+  overlap and turn the plugin's marks off for that session (no known instance). If another plugin changed the mark recorder's
   or the check's code (01446483, 0144E988/0144E990), FastMode is off.
 - FastMode: an update registration, an activation block, an ini value, a spell removal, a weight or a location's
   keyword data may take effect one frame earlier than before, so its order against another script's queued call may
@@ -105,7 +105,7 @@ Visual Studio 2022 with the C++ x64 tools, then:
 pwsh -NoProfile -File build.ps1
 ```
 
-The plugin lands in `build/PapyrusImprovementsNG.dll`.
+The plugin lands in `build/PapyrusTasklets.dll`.
 
 ## License
 
