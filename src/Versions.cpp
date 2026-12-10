@@ -1,9 +1,11 @@
-// The game versions Script Latency Fix NG supports: per version the addresses (in At order), the bytes of the overload
-// check NoStackDumps clears (registers and the VM offset differ), the object offsets and the natives that stay queued.
+// The game versions Script Latency Fix NG supports. Per version: the addresses in At order (Common.h), relative to
+// the image base; the 33 bytes of the overload check NoStackDumps clears (their registers and VM offset differ
+// between builds); the object offsets; the natives that stay queued there. An unknown version installs nothing.
 #include "Common.h"
 
 namespace ws {
 namespace {
+// Address tables, one per version. AE is 1.6.640 and later, SE is 1.5.97.
 constexpr uint32_t kAt1170[kAts] = {
     0x1AF7D0, 0x1AD282C, 0x144F620, 0x9C90E1, 0x2019438, 0x142EB00, 0xCC90C0, 0xCC9380, 0x14796D0, 0x31AFBA8,
     0x20F69B0, 0x319C2B0, 0x144EAF2, 0x1E01A0, 0x43BEA0, 0x20F6310, 0x319B0E0, 0x319B370, 0x6D1EE0, 0x1D5230,
@@ -45,11 +47,11 @@ constexpr Offsets kOffSE = {0x682, 0xF0, 0xC0, 0x158, 0x1F8, 0x10, 0x128};
 constexpr Version kVersions[] = {
     {Runtime(1, 6, 1170), "1.6.1170", kAt1170, kDumpsAE, kOffAE, {}},
     {Runtime(1, 6, 640), "1.6.640", kAt640, kDumpsAE, kOffAE, {}},
-    // SKSE's 1.7.104 build of Form.GetWeight and SetWeight was not read.
+    // SKSE's 1.7.104 build of Form.GetWeight and SetWeight was not audited.
     {Runtime(1, 7, 104), "1.7.104", kAt1104, kDumpsAE, {0x692, 0xF8, 0xC8, 0x160, 0x200, 0x18, 0x130},
      {{"Form", "GetWeight"}, {"Form", "SetWeight"}}},
     {Runtime(1, 5, 97), "1.5.97", kAtSE, kDumpsSE, kOffSE, {}},
-    // VR: the SetINI writers and the fader post add VR-only writes; SKSEVR's GetWeight and SetWeight were not read.
+    // VR: the SetINI writers and the fader post do VR-only writes; SKSEVR's GetWeight and SetWeight were not audited.
     {Runtime(1, 4, 15), "VR 1.4.15", kAtVR, kDumpsVR, {0xC77, 0xF0, 0xC0, 0x158, 0x1F8, 0x10, 0x128},
      {{"Utility", "SetINIFloat"}, {"Utility", "SetINIBool"}, {"Utility", "SetINIInt"}, {"Game", "FadeOutGame"},
       {"Game", "QuitToMainMenu"}, {"Form", "GetWeight"}, {"Form", "SetWeight"}}},

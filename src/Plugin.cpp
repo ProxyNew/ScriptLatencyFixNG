@@ -1,9 +1,13 @@
 // Script Latency Fix NG 0.8.0: an SKSE plugin for Skyrim SE 1.5.97, 1.6.640, 1.6.1170 and 1.7.104 and Skyrim VR
 // 1.4.15, without CommonLib. FastMode lets audited native functions run at once on the script's thread instead of
-// waiting a frame for the main thread, Rollover gives the script engine's message queue the frame time its other
-// shares leave unused, NoStackDumps stops the engine's stack dumps under load and ErrorSkipFormat skips building
-// error texts nothing reads. Switches: ScriptLatencyFixNG.ini beside the DLL, optional.
-// This file: the SKSE entry points, the log, the ini, the counts line and Install.
+// waiting a frame for the main thread; Rollover gives the script engine's message queue the frame time its other
+// shares leave unused; NoStackDumps stops the engine's stack dumps under load; ErrorSkipFormat skips building
+// error texts nothing reads. Switches: ScriptLatencyFixNG.ini beside the DLL, optional. Common.h lists the files.
+// This file: the SKSE entry points, the log, the ini, Install and the counts line. The order of events:
+//   SKSEPlugin_Load  the version, the log, the VM and message callbacks, FastMode's early hooks (FastModeAtLoad)
+//   PostPostLoad     every plugin has loaded: the callable test's hook (FastModeAtPostPostLoad)
+//   VM, DataLoaded   Install, once both are seen: the marks (FastModeInstall) and the three levers
+//   each game load   the watched call sites are compared (CheckWatchedSites)
 #include "Common.h"
 #include <shlobj.h>
 #include <cstdarg>
@@ -20,19 +24,19 @@ char g_dir[MAX_PATH];  // the DLL's folder, with the trailing backslash
 bool g_dataLoaded = false, g_installed = false;
 }  // namespace
 
-// One line, prefixed with the tick count in milliseconds, in one WriteFile (no lock).
+// One line, prefixed with the tick count in milliseconds, in a single WriteFile (so no lock is needed).
 void Line(const char* fmt, ...) {
-    char b[1024];
-    int n = snprintf(b, sizeof b, "%llu ", GetTickCount64());
-    va_list a;
-    va_start(a, fmt);
-    const int m = vsnprintf(b + n, sizeof b - n - 1, fmt, a);
-    va_end(a);
+    char buf[1024];
+    int n = snprintf(buf, sizeof buf, "%llu ", GetTickCount64());
+    va_list args;
+    va_start(args, fmt);
+    const int m = vsnprintf(buf + n, sizeof buf - n - 1, fmt, args);
+    va_end(args);
     if (m < 0) return;
-    n = n + m > static_cast<int>(sizeof b) - 2 ? static_cast<int>(sizeof b) - 2 : n + m;
-    b[n++] = '\n';
-    DWORD w = 0;
-    if (g_log != INVALID_HANDLE_VALUE) WriteFile(g_log, b, static_cast<DWORD>(n), &w, nullptr);
+    n = n + m > static_cast<int>(sizeof buf) - 2 ? static_cast<int>(sizeof buf) - 2 : n + m;
+    buf[n++] = '\n';
+    DWORD written = 0;
+    if (g_log != INVALID_HANDLE_VALUE) WriteFile(g_log, buf, static_cast<DWORD>(n), &written, nullptr);
 }
 
 UINT Ini(const char* key, int def) {
@@ -42,19 +46,22 @@ UINT Ini(const char* key, int def) {
 }
 
 namespace {
-// Once a minute: the rollover's extra slices, unformatted errors, and FastMode's overlaps, freezes and refusals.
+// Once a minute: Rollover's extra slices, unformatted errors, and FastMode's overlaps, freezes and refusals.
 DWORD WINAPI CountsLoop(void*) {
     for (;;) {
         Sleep(60000);
-        char b[512] = "";  // refusals by test (the Test enum's numbering), nonzero only
+        char byTest[512] = "";  // refusals by test (the Test enum's numbering), nonzero ones only
         LONG64 refused = 0;
-        for (int t = 1, at = 0; t < kTests; ++t)
-            if (const LONG64 n = g_refused[t]; n)
-                refused += n, at += _snprintf_s(b + at, sizeof b - at, _TRUNCATE, " t%d=%lld", t, n);
+        for (int test = 1, used = 0; test < kTests; ++test) {
+            const LONG64 count = g_refused[test];
+            if (!count) continue;
+            refused += count;
+            used += _snprintf_s(byTest + used, sizeof byTest - used, _TRUNCATE, " t%d=%lld", test, count);
+        }
         Line("slices rollover=%lld us=%.0f; errors unformatted=%lld; overlap=%lld frozen=%lld ordered=%lld pended=%lld "
              "refused=%lld%s",
              g_rollCalls, g_rollTicks * g_msPerTick * 1000, g_unformatted, g_overlap, g_frozen, g_ordered, g_pended,
-             refused, b);
+             refused, byTest);
     }
 }
 
@@ -62,20 +69,24 @@ DWORD WINAPI CountsLoop(void*) {
 void Install() {
     if (!g_vm || !g_dataLoaded || g_installed) return;
     g_installed = true;
-    if (Read<uintptr_t>(g_vm) != Addr(aVmVtable)) return void(Line("the script VM's vtable is not the game's: nothing installed"));
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(g_exe + reinterpret_cast<const IMAGE_DOS_HEADER*>(g_exe)->e_lfanew);
+    if (Read<uintptr_t>(g_vm) != Addr(aVmVtable)) {
+        Line("the script VM's vtable is not the game's: nothing installed");
+        return;
+    }
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_exe);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(g_exe + dos->e_lfanew);
     g_imageEnd = g_exe + nt->OptionalHeader.SizeOfImage;
     g_player = Call<uintptr_t>(Addr(aLookupForm), 0x14u);
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    g_msPerTick = 1000.0 / static_cast<double>(f.QuadPart);
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    g_msPerTick = 1000.0 / static_cast<double>(freq.QuadPart);
     FastModeInstall();
     const struct { const char* name; void (*install)(); } levers[] = {
         {"NoStackDumps", &NoStackDumps}, {"ErrorSkipFormat", &InstallErrorSkipFormat}, {"Rollover", &InstallRollover}};
     for (const auto& lever : levers)
         if (Ini(lever.name, 1)) lever.install();
         else Line("%s=0: left", lever.name);
-    if (const HANDLE t = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr)) CloseHandle(t);
+    if (const HANDLE thread = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr)) CloseHandle(thread);
 }
 
 bool OnVm(uintptr_t vm) {
@@ -85,15 +96,19 @@ bool OnVm(uintptr_t vm) {
 }
 
 struct Message { const char* sender; uint32_t type, dataLen; void* data; };
-void OnMessage(Message* m) {
-    if (!m) return;
-    if (m->type == 8) g_dataLoaded = true, Install();       // kDataLoaded
-    if (m->type == 3 || m->type == 7) CheckOurs();          // kPostLoadGame, kNewGame
-    if (m->type == 1) FastModeAtPostPostLoad();             // kPostPostLoad
+void OnMessage(Message* msg) {
+    if (!msg) return;
+    if (msg->type == 8) {  // kDataLoaded
+        g_dataLoaded = true;
+        Install();
+    }
+    if (msg->type == 3 || msg->type == 7) CheckWatchedSites();  // kPostLoadGame, kNewGame
+    if (msg->type == 1) FastModeAtPostPostLoad();               // kPostPostLoad
 }
 }  // namespace
 }  // namespace ws
 
+// --- the SKSE ABI ------------------------------------------------------------------------------------------------
 using namespace ws;
 extern "C" {
 struct VersionData {
@@ -122,14 +137,14 @@ __declspec(dllexport) bool SKSEPlugin_Query(const SKSEInterface* skse, PluginInf
 __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(skse->QueryInterface), &g_skseModule);
-    char path[MAX_PATH];  // the DLL's, then the log's beside it
+    char path[MAX_PATH];  // the DLL's path, then the fallback log's beside it
     const DWORD n = GetModuleFileNameA(g_self, path, MAX_PATH);
     if (n > 4 && n < MAX_PATH - 8) {
         memcpy(g_dir, path, n);
         *(strrchr(g_dir, '\\') + 1) = 0;
         strcpy_s(path + n - 4, MAX_PATH - n + 4, ".log");
     }
-    // The log goes to Documents\My Games\<game>\SKSE with SKSE's own log (the folder names as CommonLib's
+    // The log goes to Documents\My Games\<game>\SKSE with SKSE's own log (folder names as CommonLib's
     // log_directory gives them); beside the DLL when that folder is missing.
     wchar_t* docs = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, &docs))) {
@@ -144,14 +159,15 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     if (g_log == INVALID_HANDLE_VALUE)
         g_log = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
-    if (!(g_ver = FindVersion(skse->runtimeVersion))) {
+    g_ver = FindVersion(skse->runtimeVersion);
+    if (!g_ver) {
         Line("Script Latency Fix NG 0.8.0: runtime %08X is not 1.5.97, 1.6.640, 1.6.1170, 1.7.104 or "
              "VR 1.4.15, nothing installed", skse->runtimeVersion);
         return false;
     }
     Line("Script Latency Fix NG 0.8.0 for Skyrim %s", g_ver->name);
-    auto* papyrus = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
-    auto* messaging = static_cast<MessagingInterface*>(skse->QueryInterface(5));
+    auto* papyrus = static_cast<PapyrusInterface*>(skse->QueryInterface(2));      // kInterface_Papyrus
+    auto* messaging = static_cast<MessagingInterface*>(skse->QueryInterface(5));  // kInterface_Messaging
     if (!papyrus || !messaging || !papyrus->Register(&OnVm) || !messaging->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {
         Line("SKSE's Papyrus or messaging interface is missing: nothing installed");
         return false;
