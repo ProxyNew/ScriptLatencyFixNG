@@ -996,14 +996,16 @@ constexpr Row kFinal[] = {
     {"Weather", "GetSkyMode", kRead, 0, 0, pTeleport, 0},
     {"Weather", "ReleaseOverride", kWrite, kPX, 0, pWeather, 0},
     {"Weather", "SetActive", kWrite, kPX, tSky, 0, 0}};
-KindSlot g_kinds[512];  // open addressing; about 100 used, written only before g_ready
-size_t KindHash(uintptr_t fn) { return (fn >> 4) * 0x9E3779B97F4A7C15ull >> 55; }
+// Open addressing, written only before g_ready; about 540 natives marked (every table, 10 Dec), so 2048 slots keep the
+// probe short and never full (a full table would loop for ever in AddKind: the pvm-23 startup hang at 512 slots).
+KindSlot g_kinds[2048];
+size_t KindHash(uintptr_t fn) { return (fn >> 4) * 0x9E3779B97F4A7C15ull >> 53; }
 void AddKind(const KindSlot& k) {
-    for (size_t i = KindHash(k.fn);; i = (i + 1) & 511)
+    for (size_t i = KindHash(k.fn);; i = (i + 1) & 2047)
         if (!g_kinds[i].fn || g_kinds[i].fn == k.fn) return void(g_kinds[i] = k);
 }
 KindSlot KindOf(uintptr_t fn) {
-    for (size_t i = KindHash(fn); g_kinds[i].fn; i = (i + 1) & 511)
+    for (size_t i = KindHash(fn); g_kinds[i].fn; i = (i + 1) & 2047)
         if (g_kinds[i].fn == fn) return g_kinds[i];
     return {fn, kOther, 0, 0, 0, 0};
 }
