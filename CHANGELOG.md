@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The source is split by job under `src/`; `natives.tsv` is the natives table's only source (the build generates the
+  code table from it) and gives each function's reason in one plain sentence. No behaviour change.
 - Skyrim SE 1.5.97 and Skyrim VR 1.4.15 are supported: the callable-test patch goes in at SKSE's PostPostLoad (its
   call crosses a qword there), the task-queue push is hooked at the queue's vtable slot on every version (1.5.97 and
   VR inline the push into each poster), and the mark recorder finds its call within the qwords.

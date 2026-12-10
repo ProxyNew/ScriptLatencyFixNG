@@ -9,12 +9,15 @@ Every switch is on by default.
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
-  17 ms. The patch is written only when the game's bytes are the expected ones, and the log says which.
+  17 ms. The patch is written only when the game's bytes are the expected ones, and the log says which. The dump is
+  diagnostics only: the engine freezes every script, prints their stacks to the Papyrus log and resumes them; nothing
+  else depends on it. Script authors who want the dump while debugging set `NoStackDumps=0`.
 - `Rollover`: the engine's message slice (latent functions returning to their scripts) also gets the frame time the
   engine's other script work left unused.
 - `FastMode`: game functions a script calls run at once on the script's own thread instead of waiting for the
   engine's next message slice. 492 functions, each decided by a full audit of the game's code and a second independent
-  review; 285 of them run at once only when their own checks pass, else they wait a slice as in the unmodded game. A
+  review (`natives.tsv` lists every function with the reason in one line). 187 of them run at once only when their
+  own checks pass, else they wait a slice as in the unmodded game; 188 run under a lock (285 have one or both). A
   check may test the arguments (a plain reference, loaded 3D, an item without an equip slot, a bool's value, a wait
   above 0), refuse while the game still has work queued that the function would read (a queued task for the same
   reference, a kill, a spell or perk change, a quest stop, a weather change, the player's teleport), or refuse while a
@@ -32,7 +35,7 @@ Every switch is on by default.
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
   something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
   the unmodded game, so a script always sees its own changes. FastMode=0 leaves every function on the game's route;
-  Rollover, NoStackDumps and the error switches stay.
+  Rollover, NoStackDumps and ErrorSkipFormat stay.
 - Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), FastMode is off and the log says so.
   Only one of the two fast modes runs at a time.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
@@ -72,7 +75,8 @@ log (beside the DLL when that folder is missing): what was installed, then one c
 ## Known limits
 
 - Rollover was measured against the unmodded game, not beside Papyrus Tweaks NG's fast mode.
-- 1.5.97, 1.6.640, 1.7.104 and VR are checked against their game code, not in a running game.
+- 1.6.1170 is tested in game under heavy and real script load, 1.5.97 and 1.6.640 with a short in-game run each;
+  1.7.104 and VR are checked against their game code only, not in a running game.
 - Quest stage and running checks may see another script's SetStage, Start or Stop one frame later; a script always sees its own.
 - A game function another plugin has already hooked is skipped, with a log line. No known mod hooks the ones used here.
 - Overlap check (with FastMode): every native the plugin marks rests on the game's script update never running beside a
@@ -80,18 +84,17 @@ log (beside the DLL when that folder is missing): what was installed, then one c
   (overlap); while a save freezes the scripts, that call waits as before (frozen). An update that starts after the
   check is not seen. A save freeze asked and cancelled within one frame while a script thread runs could look like an
   overlap and turn the plugin's marks off for that session (no known instance). If another plugin changed the mark recorder's
-  or the check's code (01446483, 0144E988/0144E990), FastMode is off.
+  or the check's code, FastMode is off.
 - FastMode: an update registration, an activation block, an ini value, a spell removal, a weight or a location's
   keyword data may take effect one frame earlier than before, so its order against another script's queued call may
   change.
-- FastMode is off, and the log says which, when the VM update job slot (02011A90), the native-call site (0144EAF2) or
-  the task-queue push (00659699), the mark recorder or the check (01446483, 0144E988/0144E990) is not the game's.
+- FastMode is off, and the log says which, when the VM update job slot, the native-call site, the task queue's push
+  slot, the mark recorder or the callable test is not the game's.
 - ErrorSkipFormat also applies to Debug.Trace and TraceStack lines, which take the same route.
 - A game or SKSE function another plugin has registered its own code for is left on the game's route, with a log line;
   one re-registered after the game's data has loaded is not seen.
-- Another plugin that writes at the native-call site (0144EAF2), the callable test (0144E990) or the task push
-  (00659699) after this plugin turns its marks off for the session, with the site in the log: a hook there cannot be
-  chained safely. The check runs when a save loads or a new game starts, so a write after that is seen at the next
+- Another plugin that writes at the native-call site or the callable test after this plugin turns its marks off for
+  the session, with the site in the log: a hook there cannot be chained safely. The check runs when a save loads or a new game starts, so a write after that is seen at the next
   load.
 - po3 Tweaks' fast RandomInt and RandomFloat mark the same two functions FastMode marks; with both, they follow
   this plugin's rules (at once only in the script update).
