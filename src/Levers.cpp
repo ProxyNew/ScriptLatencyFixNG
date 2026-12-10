@@ -50,7 +50,8 @@ uintptr_t Format(uintptr_t stack, const char* msg, uint32_t sev, char* out, uint
 
 void InstallRollover() {
     const bool on = Swap(Addr(aVmVtable) + 4 * 8, aVmUpdate, reinterpret_cast<void*>(&RolloverUpdate));
-    Line(on ? "Rollover: the VM's slot 4 swapped" : "Rollover: slot 4 is not the game's VM::Update (an earlier swap), left");
+    if (on) Line("Rollover: the VM's slot 4 swapped");
+    else Note("Rollover: the VM update is already replaced by another mod: Rollover off");
 }
 
 // The 33 bytes at 009C90E1 in the StatsEvent handler are the overstress check that sets the dump flag; as NOPs they
@@ -65,7 +66,7 @@ void NoStackDumps() {
         return;
     }
     if (memcmp(at, g_ver->dumps, 33)) {
-        Line("NoStackDumps: the overload check is not the game's (patched by another mod?), left");
+        Note("NoStackDumps: the overload check is already patched (Papyrus Tweaks NG: set its iStackDumpTimeoutMS=0, or another mod): NoStackDumps off");
         return;
     }
     Line(Write(Addr(aOverstress), nops, 33) ? "NoStackDumps: the overload check's 33 bytes set to NOP"
@@ -76,7 +77,8 @@ void NoStackDumps() {
 // the trampoline by a call, so its mov rax,rsp sees the rsp of a direct call to the formatter.
 void InstallErrorSkipFormat() {
     const bool on = Detour(aErrFormat, "\x48\x8B\xC4\x55\x41\x54", 6, reinterpret_cast<void*>(&Format), &g_formatterTrampoline);
-    Line(on ? "ErrorSkipFormat: the formatter hooked" : "ErrorSkipFormat: the formatter is not the game's (or no stub page), left");
+    if (on) Line("ErrorSkipFormat: the formatter hooked");
+    else Note("ErrorSkipFormat: the error formatter is already hooked by another mod: ErrorSkipFormat off");
 }
 
 }  // namespace ws

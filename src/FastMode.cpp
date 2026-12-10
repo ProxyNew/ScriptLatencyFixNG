@@ -108,8 +108,9 @@ void Stop(const char* why) {
     for (const auto& entry : g_rowByFn)
         if (entry.fn && entry.row->kind != kPureKind && entry.row->kind != kOther)
             *reinterpret_cast<volatile uint8_t*>(entry.fn + 0x41) = 0;
-    Line("%s; marks off for the session", why);
+    Note("%s; FastMode off for the session", why);
 }
+bool FastModeStopped() { return g_stopped; }
 
 namespace {
 // --- the hooks ---------------------------------------------------------------------------------------------------
@@ -143,6 +144,7 @@ thread_local bool t_holdsOwnLock = false;
 thread_local uintptr_t t_checkedFn = 0, t_checkedStack = 0, t_checkedSelf = 0;  // the inline call Check passed
 int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t tasklet) {
     const uintptr_t gameCall = Virtual(fn, 0x78);
+    if (g_measure) Waited(*stack);
     uint8_t guard = 0;
     uintptr_t self = 0;
     if (g_ready && Virtual(fn, 0x98) != Addr(aScriptCallable)) {  // not a script function
@@ -210,13 +212,10 @@ int UpdateBeside() {
 
 // The callable test 0144E990 (IFunction slot +0x98, CanBeCalledFromTasklets) for every function a tasklet calls:
 // the game's answer, except that a marked native is refused (queued) unless the rules in this file's header hold.
-bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
-    const bool callable = Call<bool>(Virtual(fn, 0x98), fn);
-    // A script function (always callable): its natives are checked one by one.
-    if (!g_ready || !callable || Virtual(fn, 0x98) == Addr(aScriptCallable)) return callable;
+bool Decide(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     const Row& row = RowOf(fn);
     if (row.kind == kPureKind || row.kind == kOther) return true;
-    if (g_stopped) return false;  // refused in the moment before Stop has cleared the marks
+    if (g_stopped || g_paused) return false;  // refused in the moment before Stop has cleared the marks; the menu's pause
     // The game's task posts run inline while aTaskInline is 0 (a data reload, exit): then nothing runs inline here.
     if (!g_inSection || !Read<uint8_t>(Addr(aTaskInline))) return false;
     if (const int beside = UpdateBeside()) {
@@ -234,6 +233,14 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
         t_checkedSelf = ObjectForm(Read<uintptr_t>(rbp - 0xC0));
     }
     return true;
+}
+bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
+    const bool callable = Call<bool>(Virtual(fn, 0x98), fn);
+    // A script function (always callable): its natives are checked one by one.
+    if (!g_ready || Virtual(fn, 0x98) == Addr(aScriptCallable)) return callable;
+    const bool atOnce = callable && Decide(fn, stack, rbp);
+    if (g_measure) Measured(stack, atOnce);
+    return atOnce;
 }
 
 // While FastModeInstall marks, the mark's call of IFunction slot +0xA0 (SetCallableFromTasklets; 01446483, a call
@@ -267,13 +274,13 @@ void FastModeAtLoad() {
         return;
     }
     // A failed job swap only logs here; FastModeInstall finds the slot is not VmUpdateJob and stays off.
-    if (!Swap(Addr(aJobSlot), aVmJob, reinterpret_cast<void*>(&VmUpdateJob))) Line("the VM update job slot is not the game's: FastMode off");
+    if (!Swap(Addr(aJobSlot), aVmJob, reinterpret_cast<void*>(&VmUpdateJob))) Note("the VM update job slot is not the game's (another mod?): FastMode off");
     if (!CallSite(aNativeCall, "\x48\x8D\x55\x80\xFF\x50\x78", 7, "\x48\x8D\x55\x80", 4, reinterpret_cast<void*>(&NativeCall), true)) {
-        Line("AttemptFunctionCall's native call is not the game's: FastMode off");
+        Note("AttemptFunctionCall's native call is not the game's (another mod?): FastMode off");
         return;
     }
     g_loadHooks = Swap(Addr(aPush), aPushFn, reinterpret_cast<void*>(&Push));
-    if (!g_loadHooks) Line("the task-queue push is not the game's: FastMode off");
+    if (!g_loadHooks) Note("the task-queue push is not the game's (another mod?): FastMode off");
 }
 
 // The callable test's call goes to Check through a stub that also passes the stack (rbx) in rdx and
@@ -284,14 +291,14 @@ void FastModeAtPostPostLoad() {
     if (!g_loadHooks || PapyrusTweaksSpeedUp()) return;
     g_checkHook = CallSite(aCheckCall, "\xFF\x90\x98\x00\x00\x00", 6, "\x48\x8B\xD3\x49\x89\xE8", 6,  // mov rdx,rbx; mov r8,rbp
                            reinterpret_cast<void*>(&Check), true);
-    if (!g_checkHook) Line("the callable test is not the game's: FastMode off");
+    if (!g_checkHook) Note("the callable test is not the game's (another mod?): FastMode off");
 }
 
 // Marks only with every hook in place: VmUpdateJob still in the job slot, the native call, the push, the callable
 // test and the mark recorder. One fast mode at a time: off beside Papyrus Tweaks' speed-up.
 void FastModeInstall() {
     const bool papyrusTweaks = PapyrusTweaksSpeedUp();
-    if (papyrusTweaks) Line("Papyrus Tweaks' native speed-up at the callable test: FastMode off, tasklet marks left to it");
+    if (papyrusTweaks) Note("Papyrus Tweaks' bSpeedUpNativeCalls is on: FastMode off, its own speed-up runs instead");
     const bool fast = !papyrusTweaks && g_loadHooks && g_checkHook &&
                       Read<uintptr_t>(Addr(aJobSlot)) == reinterpret_cast<uintptr_t>(&VmUpdateJob) &&
                       CallSite(aMarkCall, kMarkCall, 6, "", 0, reinterpret_cast<void*>(&RecordMark), false);
@@ -299,11 +306,12 @@ void FastModeInstall() {
         Line("FastMode: off, the VM update job, a hook or the mark recorder is not in place (not the game's code, or no stub page)");
     Line("FastMode=%d", fast);
     if (!fast) return;
+    g_fastOn = true;
     // The VM's slot 25 sets a mark by script and function name.
     const auto setCallable = [](const Row& row, bool callable) { Call<void>(Virtual(g_vm, 25 * 8), g_vm, row.script, "", row.name, callable); };
     // Two passes: the first records each row's IFunction with the row marked false (queued, the safe state; pure
     // rows stay true), so Check knows every row before the second pass marks any callable.
-    int markedCount = 0;
+    int markedCount = 0, foreign = 0;
     const auto pass = [&](bool callable) {
         for (const Row& row : kRows) {
             bool keptQueued = false;  // stays queued on this game version
@@ -316,6 +324,7 @@ void FastModeInstall() {
                 if (on) {
                     setCallable(row, false);
                     Line("mark: %s.%s is another plugin's code: it queues", row.script, row.name);
+                    ++foreign;
                 }
             } else if (callable) markedCount += on && row.kind != kPureKind;
             else if (!fn) Line("mark: %s.%s not found", row.script, row.name);
@@ -327,6 +336,7 @@ void FastModeInstall() {
     pass(true);
     Write(Addr(aMarkCall), kMarkCall, 6);  // restores the game's call: slot 25 is never called again
     Line("tasklet natives marked=%d", markedCount);
+    if (foreign) Note("%d game calls are replaced by another mod: they keep the game's route (see the log)", foreign);
 }
 
 }  // namespace ws

@@ -5,6 +5,7 @@
 //   Levers.cpp    Rollover, NoStackDumps and ErrorSkipFormat
 //   FastMode.cpp  FastMode: marking natives callable from tasklets, and the rules that keep each call safe
 //   Tests.cpp     FastMode's argument tests; natives.tsv is the natives table (build.ps1 makes Natives.inc of it)
+//   Menu.cpp      the optional in-game page and box (SKSE Menu Framework): FastMode's switch and the script lag
 // Terms:
 //   tasklet   a script stack the VM resumes on a job-system worker thread rather than the main thread.
 //   queued    the vanilla path: a native not callable from tasklets waits for the main thread's message slice,
@@ -24,6 +25,11 @@
 namespace ws {
 
 void Line(const char* fmt, ...);     // one log line
+// A log line that also tells the player something is off (a conflict turned a part off); the menu lists them.
+void Note(const char* fmt, ...);
+constexpr int kNotes = 12;
+inline char g_notes[kNotes][160];
+inline volatile LONG g_noteCount = 0;
 UINT Ini(const char* key, int def);  // a switch from ScriptLatencyFixNG.ini beside the DLL; def when it is missing
 
 // --- the game version (Versions.cpp) ----------------------------------------------------------------------------
@@ -119,6 +125,15 @@ void Stop(const char* why);     // turns the marks off for the session
 bool TestOk(uint8_t test, uintptr_t rbp);  // the argument test passes (Tests.cpp)
 uintptr_t VarObject(uintptr_t var);
 uintptr_t ObjectForm(uintptr_t object);
+bool FastModeStopped();          // Stop has run: the marks are off for the session
+inline bool g_fastOn = false;    // FastMode installed its marks
+inline volatile bool g_paused = false;  // the menu's switch: every marked call queues as in vanilla (Decide)
+
+// --- the menu (Menu.cpp): SKSE Menu Framework's page and on-screen box, when that framework is loaded -------------
+void MenuInstall();                       // kDataLoaded, on the main thread
+inline volatile bool g_measure = false;   // the menu is in: Check and NativeCall feed the measures below
+void Measured(uintptr_t stack, bool atOnce);  // Check's answer for a native: run at once, or queued (stamped)
+void Waited(uintptr_t stack);             // NativeCall: a stamped stack's queued call runs now
 
 // --- the counts line (Plugin.cpp's CountsLoop) -------------------------------------------------------------------
 inline double g_msPerTick = 0;                            // QueryPerformanceCounter's tick length

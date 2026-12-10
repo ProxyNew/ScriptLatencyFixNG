@@ -39,6 +39,17 @@ void Line(const char* fmt, ...) {
     if (g_log != INVALID_HANDLE_VALUE) WriteFile(g_log, buf, static_cast<DWORD>(n), &written, nullptr);
 }
 
+void Note(const char* fmt, ...) {
+    char buf[160];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof buf, fmt, args);
+    va_end(args);
+    Line("%s", buf);
+    const LONG i = InterlockedIncrement(&g_noteCount) - 1;
+    if (i < kNotes) memcpy(g_notes[i], buf, sizeof buf);
+}
+
 UINT Ini(const char* key, int def) {
     char ini[MAX_PATH];
     snprintf(ini, sizeof ini, "%sScriptLatencyFixNG.ini", g_dir);
@@ -70,7 +81,7 @@ void Install() {
     if (!g_vm || !g_dataLoaded || g_installed) return;
     g_installed = true;
     if (Read<uintptr_t>(g_vm) != Addr(aVmVtable)) {
-        Line("the script VM's vtable is not the game's: nothing installed");
+        Note("the script VM is not the game's (another mod?): nothing installed");
         return;
     }
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_exe);
@@ -101,6 +112,7 @@ void OnMessage(Message* msg) {
     if (msg->type == 8) {  // kDataLoaded
         g_dataLoaded = true;
         Install();
+        MenuInstall();
     }
     if (msg->type == 3 || msg->type == 7) CheckWatchedSites();  // kPostLoadGame, kNewGame
     if (msg->type == 1) FastModeAtPostPostLoad();               // kPostPostLoad
