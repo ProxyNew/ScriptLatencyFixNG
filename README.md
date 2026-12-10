@@ -115,6 +115,9 @@ pwsh -NoProfile -File build.ps1
 
 The plugin lands in `build/ScriptLatencyFixNG.dll`.
 
+`tests/differential` runs the plugin's install and call paths on a fake game image for every version and compares
+two commits' traces (see its README); a refactor that changes no behaviour shows identical traces.
+
 ## License
 
 GPL-3.0-or-later (LICENSE.txt).

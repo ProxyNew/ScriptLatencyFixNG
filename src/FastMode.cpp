@@ -210,7 +210,6 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     const bool neutral = k.kind == kNeutral;  // no ledger mark and no pending work: only its test
     if (!neutral && Ledger(stack, 0)) return InterlockedIncrement64(&g_ordered), false;
     if (k.test && !TestOk(k.test, rbp)) return InterlockedIncrement64(&g_refused[k.test]), false;
-    if (neutral) return true;
     if (k.pend && !PendOk(k.pend, rbp)) return InterlockedIncrement64(&g_pended), false;
     if (k.guard & kExtra) t_selfFn = fn, t_selfStack = stack, t_self = ObjectForm(Read<uintptr_t>(rbp - 0xC0));
     return true;
