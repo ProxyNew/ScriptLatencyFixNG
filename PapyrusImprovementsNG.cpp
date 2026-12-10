@@ -1780,9 +1780,12 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     if (*slot != g_exe + 0x6D2CD0) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
     else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
     if (!(g_callHooked = HookNativeCall())) Line("0144EAF2 is not AttemptFunctionCall's native call: FastMode off");
-    g_pushHooked = CallSite(0x659699, "\x48\x8B\x01\x48\x8B\xD6\xFF\x50\x08", 9, "\x48\x8B\xD6", 3, reinterpret_cast<void*>(&Push));
-    g_condHooked = CallSite(0x325D1C, "\xE8\xCF\x9B\x17\x00", 5, "", 0, reinterpret_cast<void*>(&CondIsTrue));
-    if (!g_pushHooked || !g_condHooked) Line("00659699 or 00325D1C is not the game's: TaskletFinal off");
+    // The guarded rows' two hooks only when their switches are on: off, the game's code stays as it is.
+    if (Ini("FastMode", 1) && Ini("TaskletAudited", 1) && Ini("TaskletActorReads", 1)) {
+        g_pushHooked = CallSite(0x659699, "\x48\x8B\x01\x48\x8B\xD6\xFF\x50\x08", 9, "\x48\x8B\xD6", 3, reinterpret_cast<void*>(&Push));
+        g_condHooked = CallSite(0x325D1C, "\xE8\xCF\x9B\x17\x00", 5, "", 0, reinterpret_cast<void*>(&CondIsTrue));
+        if (!g_pushHooked || !g_condHooked) Line("00659699 or 00325D1C is not the game's: the guarded rows off");
+    }
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {
