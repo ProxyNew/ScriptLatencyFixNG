@@ -2,15 +2,14 @@
 // the script VM exists it marks the natives of kRows callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (FastMode, Rollover, NoStackDumps,
-// ErrorSkipFormat; FastMode needs the overlap check, the
-// native-call and push hooks and the VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
-// has no write pending (the order ledger). Log:
+// ErrorSkipFormat; FastMode needs the overlap check, the native-call and push hooks and the VM update job swap).
+// PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack has no write
+// pending (the order ledger). Log:
 // PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at
 // 0144E98D) FastMode is off.
 #define NOMINMAX
 #include <windows.h>
 #include <shlobj.h>
-#include <intrin.h>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -271,13 +270,12 @@ void NoStackDumps() {
 // logger+0x18, pending adds' at logger+0x30). The logger is the VM's (vm+0x80). The lever does not touch the script.
 using FormatFn = uintptr_t (*)(uintptr_t, const char*, uint32_t, char*, uint32_t);
 FormatFn g_format = nullptr;
-bool g_skipFormat = false;         // ErrorSkipFormat
 
 // The formatter's detour: an empty text when the log is off and no sink is registered (both read every call).
 uintptr_t Format(uintptr_t stack, const char* msg, uint32_t sev, char* out, uint32_t size) {
     if (!out || !size) return g_format(stack, msg, sev, out, size);
     const uintptr_t logger = Read<uintptr_t>(g_vm + 0x80);
-    if (g_skipFormat && !Read<uint8_t>(Addr(aLogEnabled)) && !Read<uint32_t>(logger + 0x18) &&
+    if (!Read<uint8_t>(Addr(aLogEnabled)) && !Read<uint32_t>(logger + 0x18) &&
         !Read<uint32_t>(logger + 0x30)) {
         out[0] = 0;
         InterlockedIncrement64(&g_unformatted);
@@ -338,7 +336,6 @@ void InstallErrorLevers() {
     if (!Detour(g_at[aErrFormat], "\x48\x8B\xC4\x55\x41\x54", 6, reinterpret_cast<void*>(&Format),
                 reinterpret_cast<void**>(&g_format), why))
         return void(Line("ErrorSkipFormat: skipped, the formatter 0142EB00 starts%s", why));
-    g_skipFormat = true;
     Line("ErrorSkipFormat=1: installed (formatter 0142EB00 hooked%s)", why);
 }
 

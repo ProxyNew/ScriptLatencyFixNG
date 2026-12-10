@@ -8,8 +8,7 @@
   waited for work the game had not yet applied. Utility.GameTimeToString waits a slice again. EquipItem, UnequipItem, SetOutfit, EquipShout,
   UnequipShout, RemoveShout and Spell.Unload stay on the game's route (each can wait for work the main thread finishes
   after the script update). FastMode=0 now installs neither its job swap nor the native-call hook, and with FastMode
-  off nothing runs per call. TaskletFunctors removed: its functions are in the main table. DumpStackCap=0 leaves the
-  game's own dump. The sound-condition hook (00325D1C) is gone: only script threads take the plugin's lock.
+  off nothing runs per call. TaskletFunctors removed: its functions are in the main table. The sound-condition hook (00325D1C) is gone: only script threads take the plugin's lock.
   One table and one switch: every Tasklet* switch and WritersAB are removed; FastMode covers all 492 moved functions
   (285 behind checks). FastMode needs the task-queue push hook too. Another plugin writing over the three patches
   FastMode rests on (seen when a save loads or a new game starts) turns its marks off for the session. The minute counts line ends `refused=<n>` with the refusals by
