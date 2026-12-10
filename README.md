@@ -54,7 +54,8 @@ Every patch is written while the plugins load or the data loads, before any game
 
 ## Install
 
-Copy `ScriptLatencyFixNG.dll` into `Data/SKSE/Plugins`. To turn a switch off, put a `ScriptLatencyFixNG.ini` beside it:
+Install the archive with a mod manager, or copy `ScriptLatencyFixNG.dll` and `ScriptLatencyFixNG.ini` into
+`Data/SKSE/Plugins`. The ini is optional (every switch defaults to on); to turn a switch off, set it to 0:
 
 ```
 [ScriptLatencyFixNG]
