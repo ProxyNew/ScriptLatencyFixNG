@@ -2,7 +2,7 @@
 // (run.ps1); one run is one scenario (version index, seed, output file, ini folder). The two builds' outputs must
 // match line for line, except the plugin's own log lines (they start with the tick count), which are compared by
 // template. The fake world lives at fixed addresses, so hashes, table slots and faults are the same in both builds.
-// It names these internals of the plugin: Check, NativeCall, Push, RoundsJob, RolloverUpdate, Format, PendOk, TestOk,
+// It names these internals of the plugin: Check, NativeCall, Push, VmUpdateJob, RolloverUpdate, Format, PendOk, TestOk,
 // kRows (script, name, kind, guard, test, pend, post), g_ownLock, g_log, g_dir, g_skseModule, OnVm, OnMessage,
 // Message, CountsLoop, FastModeAtLoad, FastModeAtPostPostLoad and the counters of Common.h.
 #include "Common.h"
@@ -369,7 +369,9 @@ static const char* Target(uintptr_t p) {
     if (p == (uintptr_t)&NativeCall) return "NativeCall";
     if (p == (uintptr_t)&Check) return "Check";
     if (p == (uintptr_t)&Push) return "Push";
-    if (p == (uintptr_t)&RoundsJob) return "RoundsJob";
+    // The job was named RoundsJob before the readability pass; either name builds, so older commits compare too.
+    __if_exists(RoundsJob) { if (p == (uintptr_t)&RoundsJob) return "VmUpdateJob"; }
+    __if_exists(VmUpdateJob) { if (p == (uintptr_t)&VmUpdateJob) return "VmUpdateJob"; }
     if (p == (uintptr_t)&RolloverUpdate) return "RolloverUpdate";
     if (p == (uintptr_t)&Format) return "Format";
     static char b[40];
