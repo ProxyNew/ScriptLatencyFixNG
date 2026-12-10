@@ -50,6 +50,17 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   same UI message queue as the moved menu natives, then wait a slice. With both switches, 27 more (and HasMagicEffectWithKeyword, from TaskletParity) run at once only when
   their arguments pass a test (the reference is a plain one, its 3D is loaded, the game would queue the work anyway, a
   bool is true, an owner has the right type), else they wait a slice; SKSE's Form.SetPlayerKnows then waits a slice.
+- Guarded functions (TaskletAudited with TaskletActorReads, 0.8.0): 255 game functions, each decided by a full audit
+  and a second independent review, run at once only when their own checks pass, else they wait a slice as in the
+  unmodded game. A check may test the arguments (a plain reference, loaded 3D, an item without an equip slot, a bool's
+  value), refuse while the game still has work queued that the function would read (a queued task for the same
+  reference, a kill, a spell or perk change, a quest stop, a weather change, the player's teleport), or refuse while a
+  mod listens to the game event the function would send. Writers that share data take the plugin's lock, which the
+  game's sound conditions also take, so no two of them, and none beside those conditions, change the same data at
+  once; some also take the game's own lock around the call. Functions named under an earlier switch that now carry
+  such a check need these two switches too. UnequipAll, UnequipItemSlot, Disable/EnablePlayerControls, AdvanceSkill,
+  SetPlayerAIDriven and Utility.GameTimeToString wait a slice, as do PapyrusUtil's free-camera functions and SKSE's
+  leveled-list getters and setters, so they never run beside a moved writer of the same data.
 - Every function above runs at once only during the engine's script update, never in the two later passes where the
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
   something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
