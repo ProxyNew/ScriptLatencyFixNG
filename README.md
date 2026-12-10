@@ -99,6 +99,11 @@ log (beside the DLL when that folder is missing): what was installed, then one c
 - po3 Tweaks' fast RandomInt and RandomFloat mark the same two functions FastMode marks; with both, they follow
   this plugin's rules (at once only in the script update).
 - Papyrus Tweaks' `DisableFastMode()` is not read: no mod is known to call it.
+- FastMode runs game functions on script threads that the unmodded game runs on the main thread. Another plugin's
+  hook inside such a function that keeps its own state without a lock could crash there. None is known (Engine Fixes,
+  Papyrus Tweaks, po3 Tweaks, Custom Skills Framework, Actor Value Generator and its public add-ons were checked). If
+  a crash log shows another plugin's DLL on a thread that is not the main thread, try `FastMode=0` and report both
+  plugins.
 
 ## Build
 
