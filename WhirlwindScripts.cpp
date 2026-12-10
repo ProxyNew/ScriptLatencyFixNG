@@ -1,11 +1,12 @@
-// Whirlwind Scripts - Script Lag Improvements 0.8.0: an SKSE plugin for Skyrim SE 1.6.640, 1.6.1170 and 1.7.104
-// without CommonLib. When the data has loaded and the script VM exists it marks the natives of kRows callable from
-// tasklets through the VM's slot 25, and with Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message
-// slice gets the time VM::Update's other shares leave unused. Switches: WhirlwindScripts.ini beside the DLL, optional
-// (FastMode, Rollover, NoStackDumps, ErrorSkipFormat; FastMode needs the overlap check, the native-call and push
-// hooks and the VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only
-// while the calling stack has no write pending (the order ledger). Log: WhirlwindScripts.log in Documents\My
-// Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) FastMode is off.
+// Whirlwind Scripts - Script Lag Improvements 0.8.0: an SKSE plugin for Skyrim SE 1.5.97, 1.6.640, 1.6.1170 and
+// 1.7.104 and Skyrim VR 1.4.15, without CommonLib. When the data has loaded and the script VM exists it marks the
+// natives of kRows callable from tasklets through the VM's slot 25, and with Rollover=1 swaps the VM vtable's slot 4
+// (VM::Update) so the message slice gets the time VM::Update's other shares leave unused. Switches:
+// WhirlwindScripts.ini beside the DLL, optional (FastMode, Rollover, NoStackDumps, ErrorSkipFormat; FastMode needs
+// the overlap check, the native-call and push hooks and the VM update job swap). PIN's marks are honoured only in
+// the VM update job's tasklet pass and only while the calling stack has no write pending (the order ledger). Log:
+// WhirlwindScripts.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at
+// 0144E98D) FastMode is off.
 #define NOMINMAX
 #include <windows.h>
 #include <shlobj.h>
@@ -119,44 +120,90 @@ enum At : uint8_t {
     aObjectiveEvents,  // ObjectiveState event source
     aQuestEvents,  // QuestStatus event source
     aTaskInline,  // task posts queue (0: inline)
-    aCheckLoad,  // mov rcx,[rsp+0x50]; mov rax,[rcx] before the callable test
-    aCheckCall,  // the callable test call [rax+0x98]
-    aMarkCall,  // Mark's call [rax+0xA0] qword
+    aCheckCall,  // the callable test call [rax+0x98] (mov rax,[rcx] before it)
+    aMarkCall,  // Mark's call [rax+0xA0]
     aVmVtable,  // VM vtable
     aJobSlot,  // the VM update job slot
     aVmUpdate,  // VM::Update
     aVmJob,  // Job_VM_update
-    aPush,  // task-queue push call site
+    aPush,  // the task queue's vtable slot 1 (its push)
+    aPushFn,  // the game's function in that slot
     kAts
 };
-// The game addresses PIN reads, calls or patches (relative to the image), by game version.
+// The game addresses PIN reads, calls or patches (relative to the image), by game version; versions/sites.tsv and
+// versions/PORT-<v>.md give each one's proof.
 constexpr uint32_t kAt1170[kAts] = {  // in At order
     0x1AF7D0, 0x1AD282C, 0x144F620, 0x9C90E1, 0x2019438, 0x142EB00, 0xCC90C0, 0xCC9380, 0x14796D0, 0x31AFBA8,
     0x20F69B0, 0x319C2B0, 0x144EAF2, 0x1E01A0, 0x43BEA0, 0x20F6310, 0x319B0E0, 0x319B370, 0x6D1EE0, 0x1D5230,
     0x68CE60, 0x319A460, 0x15EBB0, 0x31390E0, 0x6C8AF0, 0x23C2D0, 0x30FD7F8, 0x20F6320, 0x75C880, 0x380F00,
-    0x75C970, 0x75C6A0, 0x2E1E30, 0x395280, 0x3D8E00, 0x20130B8, 0x144E988, 0x144E990, 0x1446480, 0x1AA0B48,
-    0x2011A90, 0x1444210, 0x6D2CD0, 0x659699};
-constexpr uint32_t kAt640[kAts] = {  // 1.6.640: the version port (versions/PORT-1.6.640.md)
+    0x75C970, 0x75C6A0, 0x2E1E30, 0x395280, 0x3D8E00, 0x20130B8, 0x144E990, 0x1446483, 0x1AA0B48, 0x2011A90,
+    0x1444210, 0x6D2CD0, 0x1896478, 0x650340};
+constexpr uint32_t kAt640[kAts] = {  // 1.6.640
     0x170EA0, 0x1626574, 0x1389830, 0x96A931, 0x1E88DC8, 0x1368BC0, 0xC3E930, 0xC3EBF0, 0x13B38C0, 0x2FEA128,
     0x1F587D0, 0x2FD68A0, 0x1388D02, 0x1A0D70, 0x3FC5A0, 0x1F58128, 0x2FD56D0, 0x2FD5960, 0x6780E0, 0x195E20,
     0x633070, 0x2FD4A50, 0x1202D0, 0x2F9B000, 0x66ECF0, 0x1FC9F0, 0x2F5F608, 0x1F58138, 0x702960, 0x3413C0,
-    0x702A50, 0x702780, 0x2A21A0, 0x355720, 0x3992A0, 0x1E82AE8, 0x1388B98, 0x1388BA0, 0x1380690, 0x1951218,
-    0x1E81550, 0x137E420, 0x678ED0, 0x5FF8A9};
-constexpr uint32_t kAt1104[kAts] = {  // 1.7.104 (versions/PORT-1.7.104.md)
+    0x702A50, 0x702780, 0x2A21A0, 0x355720, 0x3992A0, 0x1E82AE8, 0x1388BA0, 0x1380693, 0x1951218, 0x1E81550,
+    0x137E420, 0x678ED0, 0x1745710, 0x5F6550};
+constexpr uint32_t kAt1104[kAts] = {  // 1.7.104
     0x1B4D80, 0x1B5BDE4, 0x14BB630, 0x9E0D11, 0x20BCA10, 0x149AB10, 0xCE3250, 0xCE3510, 0x14E56E0, 0x3258EE8,
     0x219E570, 0x3245560, 0x14BAB02, 0x1E5860, 0x443320, 0x219DEC8, 0x3244390, 0x3244620, 0x6E49E0, 0x1DA8F0,
     0x69F990, 0x3243710, 0x164140, 0x31E0D80, 0x6DB5E0, 0x241AA0, 0x31A5478, 0x219DED8, 0x76F510, 0x387FB0,
-    0x76F600, 0x76F330, 0x2E83A0, 0x39C340, 0x3DFEC0, 0x20B64A0, 0x14BA998, 0x14BA9A0, 0x14B2490, 0x1B299E8,
-    0x20B4E70, 0x14B0220, 0x6E57D0, 0x66C089};
-// The runtimes PIN supports (SKSE's runtimeVersion), each with its addresses, the PlayerCharacter teleport-request
-// byte (pTeleport) and the natives that stay queued on it (versions/port-<v>.tsv: QUEUE rows that exist there).
-struct Version { uint32_t runtime; const char* name; const uint32_t* at; uint16_t teleport; const char* queued[3][2]; };
+    0x76F600, 0x76F330, 0x2E83A0, 0x39C340, 0x3DFEC0, 0x20B64A0, 0x14BA9A0, 0x14B2493, 0x1B299E8, 0x20B4E70,
+    0x14B0220, 0x6E57D0, 0x1914120, 0x662D30};
+constexpr uint32_t kAtSE[kAts] = {  // 1.5.97
+    0x132BD0, 0x152FA30, 0x1262EE0, 0x92AA2E, 0x1DF5AE8, 0x1240A50, 0xC072D0, 0xC07590, 0x128F670, 0x2F4F1E8,
+    0x1EBEAD0, 0x2F3B8F0, 0x126241F, 0x194230, 0x3E1450, 0x1EBE418, 0x2F3A6C0, 0x2F3A950, 0x63F810, 0x186790,
+    0x5F9EB0, 0x2F39A40, 0x112A70, 0x2F013D8, 0x636C40, 0x1EF330, 0x2EC59B8, 0x1EBE428, 0x6C83F0, 0x329C80,
+    0x6C84E0, 0x6C8210, 0x28E0D0, 0x33CDC0, 0x380BE0, 0x1DEF8A0, 0x12622BD, 0x125913F, 0x18477B0, 0x1DEE380,
+    0x1256F30, 0x640600, 0x164C618, 0x5BD7B0};
+constexpr uint32_t kAtVR[kAts] = {  // VR 1.4.15
+    0x143380, 0x15A6DA0, 0x12829B0, 0x96547E, 0x1EB5640, 0x12A1560, 0xC42150, 0xC42410, 0x12C7FA0, 0x30A72C0,
+    0x1F831B0, 0x3000B80, 0x1281EFF, 0x1A3F60, 0x3F0E00, 0x1F82AC8, 0x2FFF4C0, 0x2FFF750, 0x6488A0, 0x1964C0,
+    0x602620, 0x2FFE860, 0x123050, 0x2FC62C8, 0x63FC50, 0x1FFE10, 0x2F8A888, 0x1F82AD8, 0x6EEA10, 0x339570,
+    0x6EEB00, 0x6EE830, 0x29F800, 0x34C680, 0x390450, 0x1EACB28, 0x1281D9D, 0x127889F, 0x18E2148, 0x1EAB4E0,
+    0x12765B0, 0x649910, 0x16C54C0, 0x5C5C20};
+// The overload check NoStackDumps clears (registers and the VM offset differ by version).
+constexpr uint8_t kDumpsAE[33] = {0x05, 0x88, 0x13, 0, 0, 0x3B, 0xC5, 0x73, 0x18, 0x8B, 0x86, 0xA4, 0x87, 0, 0, 0x05, 0x60,
+                                  0xEA, 0, 0, 0x3B, 0xC5, 0x73, 0x09, 0x41, 0xB6, 0x01, 0x89, 0xAE, 0xA4, 0x87, 0, 0};
+constexpr uint8_t kDumpsSE[33] = {0x05, 0x88, 0x13, 0, 0, 0x3B, 0xC6, 0x73, 0x18, 0x8B, 0x87, 0xA4, 0x87, 0, 0, 0x05, 0x60,
+                                  0xEA, 0, 0, 0x3B, 0xC6, 0x73, 0x09, 0x40, 0xB5, 0x01, 0x89, 0xB7, 0xA4, 0x87, 0, 0};
+constexpr uint8_t kDumpsVR[33] = {0x05, 0x88, 0x13, 0, 0, 0x3B, 0xC6, 0x73, 0x18, 0x8B, 0x87, 0xCC, 0x87, 0, 0, 0x05, 0x60,
+                                  0xEA, 0, 0, 0x3B, 0xC6, 0x73, 0x09, 0x40, 0xB5, 0x01, 0x89, 0xB7, 0xCC, 0x87, 0, 0};
+// The runtimes PIN supports (SKSE's runtimeVersion), each with its addresses, the overload check, the object offsets
+// its tests read that move between versions (versions/offsets.tsv, PORT-<v>.md) and the natives that stay queued on it
+// (versions/port-<v>.tsv: rows that exist there and do not move).
+struct Offsets {
+    uint16_t teleport;    // PlayerCharacter teleport-request byte (pTeleport)
+    uint16_t process;     // Actor's AIProcess (tKill, AvClean)
+    uint16_t lifeState;   // Actor's life state word (tKill)
+    uint16_t combat;      // Actor's combat target (tCombat)
+    uint16_t weight;      // Actor's equipped weight (tRunning)
+    uint16_t extraLock;   // ExtraDataList's lock (kExtra)
+    uint16_t cellLoaded;  // TESObjectCELL's loadedData
+};
+struct Version {
+    uint32_t runtime;
+    const char* name;
+    const uint32_t* at;
+    const uint8_t* dumps;
+    Offsets off;
+    const char* queued[8][2];
+};
 constexpr uint32_t Runtime(uint32_t major, uint32_t minor, uint32_t build) { return major << 24 | minor << 16 | build << 4; }
+constexpr Offsets kOffAE = {0x68A, 0xF8, 0xC8, 0x160, 0x200, 0x18, 0x130};
+constexpr Offsets kOffSE = {0x682, 0xF0, 0xC0, 0x158, 0x1F8, 0x10, 0x128};
 constexpr Version kVersions[] = {
-    {Runtime(1, 6, 1170), "1.6.1170", kAt1170, 0x68A, {}},
-    {Runtime(1, 6, 640), "1.6.640", kAt640, 0x68A, {}},
+    {Runtime(1, 6, 1170), "1.6.1170", kAt1170, kDumpsAE, kOffAE, {}},
+    {Runtime(1, 6, 640), "1.6.640", kAt640, kDumpsAE, kOffAE, {}},
     // SKSE's 1.7.104 build of Form.GetWeight and SetWeight was not read.
-    {Runtime(1, 7, 104), "1.7.104", kAt1104, 0x692, {{"Form", "GetWeight"}, {"Form", "SetWeight"}}},
+    {Runtime(1, 7, 104), "1.7.104", kAt1104, kDumpsAE, {0x692, 0xF8, 0xC8, 0x160, 0x200, 0x18, 0x130},
+     {{"Form", "GetWeight"}, {"Form", "SetWeight"}}},
+    {Runtime(1, 5, 97), "1.5.97", kAtSE, kDumpsSE, kOffSE, {}},
+    // VR: the SetINI writers and the fader post add VR-only writes (versions/port-vr-followup-*.tsv); SKSEVR's
+    // Form.GetWeight and SetWeight were not read.
+    {Runtime(1, 4, 15), "VR 1.4.15", kAtVR, kDumpsVR, {0xC77, 0xF0, 0xC0, 0x158, 0x1F8, 0x10, 0x128},
+     {{"Utility", "SetINIFloat"}, {"Utility", "SetINIBool"}, {"Utility", "SetINIInt"}, {"Game", "FadeOutGame"},
+      {"Game", "QuitToMainMenu"}, {"Form", "GetWeight"}, {"Form", "SetWeight"}}},
 };
 const Version* g_ver = &kVersions[0];
 const uint32_t* g_at = kAt1170;
@@ -232,15 +279,15 @@ Job g_job = nullptr;
 volatile LONG g_epoch = 1;
 volatile bool g_inSection = false;
 void Stop(const char* why);
-// The patches PIN's marks rely on (the native-call site, the callable test, the task-queue push), as written. Another
-// plugin that writes there after PIN (no known instance) would bypass the locks, the checks or the pending set while
+// The code patches PIN's marks rely on (the native-call site, the callable test), as written. Another plugin that
+// writes there after PIN (no known instance) would bypass the locks or the checks while
 // the marks stay: when a save loads or a new game starts (plugins hook at load), the bytes are compared, and a change
 // turns PIN's marks off for the session.
 struct Ours { uintptr_t at; size_t n; uint8_t b[16]; };
-Ours g_ours[3];
+Ours g_ours[2];
 int g_oursN = 0;  // Own and CheckOurs run on the main thread only (plugin load, load messages)
 void Own(uintptr_t at, size_t n) {
-    if (g_oursN >= 3) return;
+    if (g_oursN >= 2) return;
     Ours& o = g_ours[g_oursN++];
     o.at = at, o.n = n, memcpy(o.b, reinterpret_cast<void*>(at), n);
 }
@@ -267,19 +314,18 @@ void RoundsJob(void* a, void* b, void* c, void* d) {
 // 009C90D7, the jmp at 009C90DF) land on 009C90E1 or 009C9102, and the other paths are not touched. The same bytes
 // Papyrus Tweaks NOPs for iStackDumpTimeoutMS=0; written only when they are still the game's.
 void NoStackDumps() {
-    static const uint8_t kOrig[33] = {0x05, 0x88, 0x13, 0, 0, 0x3B, 0xC5, 0x73, 0x18, 0x8B, 0x86, 0xA4, 0x87, 0, 0, 0x05, 0x60,
-                                      0xEA, 0, 0, 0x3B, 0xC5, 0x73, 0x09, 0x41, 0xB6, 0x01, 0x89, 0xAE, 0xA4, 0x87, 0, 0};
+    const uint8_t* kOrig = g_ver->dumps;
     auto* at = reinterpret_cast<uint8_t*>(Addr(aOverstress));
     size_t nops = 0;
-    while (nops < sizeof kOrig && at[nops] == 0x90) ++nops;
-    if (nops == sizeof kOrig) return void(Line("NoStackDumps: already off (Papyrus Tweaks iStackDumpTimeoutMS=0)"));
-    if (memcmp(at, kOrig, sizeof kOrig) != 0) return void(Line("NoStackDumps: bytes at 009C90E1 are not the game's (patched by another mod?), left"));
+    while (nops < 33 && at[nops] == 0x90) ++nops;
+    if (nops == 33) return void(Line("NoStackDumps: already off (Papyrus Tweaks iStackDumpTimeoutMS=0)"));
+    if (memcmp(at, kOrig, 33) != 0) return void(Line("NoStackDumps: the overload check is not the game's (patched by another mod?), left"));
     DWORD old;
-    if (!VirtualProtect(at, sizeof kOrig, PAGE_EXECUTE_READWRITE, &old)) return void(Line("NoStackDumps: VirtualProtect failed"));
-    memset(at, 0x90, sizeof kOrig);
-    VirtualProtect(at, sizeof kOrig, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, sizeof kOrig);
-    Line("NoStackDumps: 33 bytes at 009C90E1 set to NOP");
+    if (!VirtualProtect(at, 33, PAGE_EXECUTE_READWRITE, &old)) return void(Line("NoStackDumps: VirtualProtect failed"));
+    memset(at, 0x90, 33);
+    VirtualProtect(at, 33, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, 33);
+    Line("NoStackDumps: the overload check's 33 bytes set to NOP");
 }
 
 // --- script errors (ErrorSkipFormat) -------------------------------------------------------------------
@@ -357,8 +403,8 @@ void InstallErrorLevers() {
     char why[48] = "";
     if (!Detour(g_at[aErrFormat], "\x48\x8B\xC4\x55\x41\x54", 6, reinterpret_cast<void*>(&Format),
                 reinterpret_cast<void**>(&g_format), why))
-        return void(Line("ErrorSkipFormat: skipped, the formatter 0142EB00 starts%s", why));
-    Line("ErrorSkipFormat=1: installed (formatter 0142EB00 hooked%s)", why);
+        return void(Line("ErrorSkipFormat: skipped, the formatter starts%s", why));
+    Line("ErrorSkipFormat=1: installed (formatter hooked%s)", why);
 }
 
 // --- the overlap check and the order ledger, at the tasklet call's callable test --------------------------------
@@ -1055,9 +1101,12 @@ bool Pending(uintptr_t p) {
     ReleaseSRWLockShared(&g_pendLock);
     return r;
 }
-// TaskQueueInterface's push of every queued task (006595D0 > 00659699: mov rax,[rcx]; mov rdx,rsi; call [rax+8]); a
-// call site inside the shared push, so another plugin's hook of 006595D0's entry still chains.
+// Slot 1 of the task queue's vtable (BSTCommonScrapHeapMessageQueue<BSPackedTask>, 1170 01896478 > 00650340): every
+// task post reaches it, whether the poster calls TaskQueueInterface's push 006595D0 (AE) or inlines it (1.5.97, VR);
+// only the game's task queues use the vtable. Swapped at plugin load; a slot, not 006595D0's entry, so another
+// plugin's hook of the push still chains.
 bool g_pushHooked = false;
+uintptr_t g_pushNext = 0;
 char Push(uintptr_t q, uintptr_t packet) {
     if (g_ready) {
         const LONG until = Until();
@@ -1065,7 +1114,7 @@ char Push(uintptr_t q, uintptr_t packet) {
         for (uintptr_t at = 8; at <= 0x10; at += 8)
             if (const uintptr_t p = Read<uintptr_t>(packet + at); p > 0xFFFFFFFF && !(p & 7)) PendAdd(p, until);
     }
-    return reinterpret_cast<char (*)(uintptr_t, uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(q) + 8))(q, packet);
+    return reinterpret_cast<char (*)(uintptr_t, uintptr_t)>(g_pushNext)(q, packet);
 }
 
 using Call = int (*)(uintptr_t, uintptr_t*, void*, void*, uint8_t);
@@ -1092,7 +1141,7 @@ int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t t
     if (pin) t_pinLock = true, guard & kPX ? AcquireSRWLockExclusive(&g_pinLock) : AcquireSRWLockShared(&g_pinLock);
     const uintptr_t reg = guard & kReg ? Read<uintptr_t>(Addr(aAnimRegistry)) : 0,
                     proc = guard & kProc ? Read<uintptr_t>(Addr(aProcLists)) : 0,
-                    extra = guard & kExtra && self ? self + (Read<uint8_t>(self + 0x1A) == 0x3C ? 0x48 : 0x70) + 0x18 : 0;
+                    extra = guard & kExtra && self ? self + (Read<uint8_t>(self + 0x1A) == 0x3C ? 0x48 : 0x70) + g_ver->off.extraLock : 0;
     if (guard & kHigh) ReadLock(Addr(aHighLock));
     if (reg) Lock(reg + 0x10);
     if (proc) Lock(proc + 0x100), Lock(proc + 0x120);
@@ -1156,7 +1205,7 @@ int AvArg(uintptr_t args, uintptr_t self) {
 uint32_t AvFlags(int av) { return Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(Addr(aAvInfo)) + 8 + av * 8) + 0x60); }
 // The actor's cache entries for av are clean or absent, so the getters store nothing.
 bool AvClean(uintptr_t self, int av, uint8_t t) {  // t: tAvCur, tAvMax or tAvPct
-    const uintptr_t process = Read<uintptr_t>(self + 0xB8 + 0x40);  // the actor's ActorValueOwner +0x40, as 006B2230
+    const uintptr_t process = Read<uintptr_t>(self + g_ver->off.process);  // the actor's process, as 006B2230 reads it
     const uintptr_t caches = process ? Read<uintptr_t>(process + 0x50) : 0;
     if (!caches) return true;  // no caches: the getters compute and store nothing
     const uint32_t flags = AvFlags(av);
@@ -1221,7 +1270,7 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     case tArg0OrNone:  // None (type 0, or an object type with no object) means the player
         return vt0 == 0 || (vt0 >= 16 && !(vt0 & 1) && (!Read<uintptr_t>(args + 8) || plain(arg0())));
     case tNotPlayer: return npc;
-    case tCombat: return npc && Read<uintptr_t>(self + 0x160);  // StopCombat's own test (009EB256)
+    case tCombat: return npc && Read<uintptr_t>(self + g_ver->off.combat);  // StopCombat's own test (009EB256)
     case t3D: return actor && reinterpret_cast<uintptr_t (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(self) + 0x380))(self);
     case tTrue0: return vt0 == 5 && Read<uint64_t>(args + 8) != 0;
     case tNpc0: return type(arg0()) == 0x2B;
@@ -1252,7 +1301,7 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     case tRefCell: {  // the player (pTeleport covers its move), or a cell whose loadedData has its encounter zone
         if (!plain(self)) return false;
         if (self == g_player) return true;
-        const uintptr_t cell = Read<uintptr_t>(self + 0x60), ld = cell ? Read<uintptr_t>(cell + 0x130) : 0;
+        const uintptr_t cell = Read<uintptr_t>(self + 0x60), ld = cell ? Read<uintptr_t>(cell + g_ver->off.cellLoaded) : 0;
         return cell && (!ld || Read<uintptr_t>(ld + 0x160));
     }
     case tQuestClean:  // running, not stopping (flags +0xDC bits 0 and 7, 00A49A70), no promote task +0x248
@@ -1278,7 +1327,7 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     case tFavor: return pc && AvClean(pc, 0x11, tAvCur);  // Speechcraft's cache clean (6B2230 rewrites a dirty one)
     case tBribe:
         return actor && pc && !perks(pc, 0x2E) && AvClean(self, 3, tAvCur) && AvClean(self, 0x11, tAvCur) && AvClean(pc, 0x11, tAvCur);
-    case tRunning: return npc && !(Read<float>(self + 0x200) < 0.0f);  // equipped weight computed (006AB375)
+    case tRunning: return npc && !(Read<float>(self + g_ver->off.weight) < 0.0f);  // equipped weight computed (006AB375)
     case tLockBroken: return pc && !perks(pc, 0x10);
     case tTeachWord: {  // no foreign WordLearned sink; every shout holding the word already in the player's base list
         const uintptr_t word = arg0(), dh = Read<uintptr_t>(Addr(aDataHandler));  // TESDataHandler
@@ -1307,8 +1356,8 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
         return true;
     }
     case tKill: {  // Kill, KillSilent: not bleeding out (lifeState 7) and no kill already pending (middleHigh +0x331)
-        if (!actor || (Read<uint32_t>(self + 0xC8) & 0x1E00000) == 0xE00000) return false;
-        const uintptr_t process = Read<uintptr_t>(self + 0xF8), mh = process ? Read<uintptr_t>(process + 8) : 0;
+        if (!actor || (Read<uint32_t>(self + g_ver->off.lifeState) & 0x1E00000) == 0xE00000) return false;
+        const uintptr_t process = Read<uintptr_t>(self + g_ver->off.process), mh = process ? Read<uintptr_t>(process + 8) : 0;
         return !mh || !Read<uint8_t>(mh + 0x331);
     }
     case tAshPile: {  // AttachAshPile: the base None (the default pile) or not a LeveledItem (no list walk, 009E7920)
@@ -1333,7 +1382,7 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
         const uintptr_t cell = type(self) == 0x3D ? Read<uintptr_t>(self + 0x60) : 0;
         if (!cell) return false;                              // the vt+0x4B8 path
         if (!(Read<uint8_t>(cell + 0x40) & 1)) return true;   // exterior: the position (pSelf covers a posted move)
-        const uintptr_t ld = Read<uintptr_t>(cell + 0x130);   // interior: TESObjectCELL::GetLocation 002B5510
+        const uintptr_t ld = Read<uintptr_t>(cell + g_ver->off.cellLoaded);  // interior: TESObjectCELL::GetLocation 002B5510
         return !ld || Read<uintptr_t>(ld + 0x160);
     }
     case tModReaction: {  // the reaction after the call is not 0, so 001EAA70 frees no entry
@@ -1367,7 +1416,7 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
         return b && type(b) != 0x33;  // PROJ (001B6C10 l.366)
     }
     case tCellOwner: {  // loadedData +0x130 with its encounter zone +0x160 set (it only goes from null to set)
-        const uintptr_t ld = type(self) == 0x3C ? Read<uintptr_t>(self + 0x130) : 0;
+        const uintptr_t ld = type(self) == 0x3C ? Read<uintptr_t>(self + g_ver->off.cellLoaded) : 0;
         return ld && Read<uintptr_t>(ld + 0x160);
     }
     }
@@ -1381,7 +1430,7 @@ bool PendOk(uint16_t p, uintptr_t rbp) {
     if ((p & pKill && type(10)) || (p & pSpell && (type(0x5D) || type(0x5E))) || (p & pPerk && (type(0x58) || type(0x5F))) ||
         (p & pCombat && type(0x2A)) || (p & pKnock && type(0x0C)) || (p & pWeather && type(0x40)) ||
         (p & pModel && type(0x55)) || (p & pEffect && type(0x4E)) || (p & pQuest && g_postUntil[0] >= e) || (p & pFunctor && g_postUntil[1] >= e) ||
-        (p & pTeleport && (!g_player || Read<uint8_t>(g_player + g_ver->teleport))))  // the request's pending byte (00731331; 007304F0 tests it)
+        (p & pTeleport && (!g_player || Read<uint8_t>(g_player + g_ver->off.teleport))))  // the request's pending byte (00731331; 007304F0 tests it)
         return false;
     if ((p & pSelf && Pending(ObjectForm(Read<uintptr_t>(rbp - 0xC0)))) || (p & pPlayer && (!g_player || Pending(g_player))))
         return false;
@@ -1422,23 +1471,13 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
 }
 
 // The call 0144E990 goes to Check through a stub that also passes the stack (rbx, AttemptCall's second parameter,
-// kept from 0144E3A8) in rdx and AttemptCall's frame (rbp) in r8; the nop after the call keeps its 6 bytes.
+// kept from 0144E3A8) in rdx and AttemptCall's frame (rbp) in r8; a nop pads the call's 6 bytes. Patched at SKSE's
+// PostPostLoad: every plugin's load is done (Papyrus Tweaks hooks 0144E98D in its own) and no script has run, so the
+// call may span two qwords (it does on 1.5.97 and VR). Check passes the game's answer through until Install is done.
+bool g_checkHooked = false;
 bool InstallCheck() {
-    static const uint8_t b0[8] = {0x48, 0x8B, 0x4C, 0x24, 0x50, 0x48, 0x8B, 0x01},  // 0144E988: rcx = fn, rax = vtable
-        b[8] = {0xFF, 0x90, 0x98, 0x00, 0x00, 0x00, 0x84, 0xC0};                      // 0144E990: call [rax+0x98]
-    uint8_t* sb = nullptr;
-    if (memcmp(reinterpret_cast<void*>(Addr(aCheckLoad)), b0, 8) || memcmp(reinterpret_cast<void*>(Addr(aCheckCall)), b, 8) ||
-        !(sb = Stub()))
-        return false;
-    memcpy(sb, "\x48\x8B\xD3\x49\x89\xE8", 6);  // mov rdx,rbx; mov r8,rbp
-    AbsJump(sb + 6, reinterpret_cast<uintptr_t>(&Check));
-    uint8_t pb[8] = {0xE8, 0, 0, 0, 0, 0x90, 0x84, 0xC0};
-    const int32_t rb = static_cast<int32_t>(reinterpret_cast<intptr_t>(sb) - static_cast<intptr_t>((Addr(aCheckCall) + 5)));
-    memcpy(pb + 1, &rb, 4);
-    Store8(g_at[aCheckCall], pb);
-    Own(Addr(aCheckCall), 8);
-    Line("overlap check and order ledger installed (0144E990)");
-    return true;
+    return CallSite(g_at[aCheckCall], "\xFF\x90\x98\x00\x00\x00", 6, "\x48\x8B\xD3\x49\x89\xE8", 6,  // mov rdx,rbx; mov r8,rbp
+                    reinterpret_cast<void*>(&Check));
 }
 
 // --- the mark recorder ------------------------------------------------------------------------------------------
@@ -1455,25 +1494,26 @@ bool Audited(uintptr_t fn) {
     return m && (reinterpret_cast<uintptr_t>(m) == g_exe || m == g_skseModule);
 }
 // on: the stub in place (false when 01446483 is not the game's call or no stub page); else the game's bytes back. The
-// 6-byte call spans two qwords; only Install's thread runs 01446280 while the stub is in, so two stores serve.
+// 6-byte call lies in two qwords; only Install's thread runs 01446280 while the stub is in, so two stores serve.
 bool Capture(bool on) {
-    static uint8_t game[16];  // the two qwords as found (their outer bytes differ by version), put back when done
-    if (!on) return Store8(g_at[aMarkCall], game), Store8(g_at[aMarkCall] + 8, game + 8), true;
+    const uint32_t q = g_at[aMarkCall] & ~7u, k = g_at[aMarkCall] - q;  // the two qwords holding the call (k 3 or 7)
+    static uint8_t game[16];  // as found, put back when done
+    if (!on) return Store8(q, game), Store8(q + 8, game + 8), true;
     uint8_t* s = nullptr;
-    memcpy(game, reinterpret_cast<void*>(Addr(aMarkCall)), 16);
-    if (memcmp(game + 3, "\xFF\x90\xA0\x00\x00\x00", 6) || !(s = Stub())) return false;  // call [rax+0xA0]
+    memcpy(game, reinterpret_cast<void*>(g_exe + q), 16);
+    if (memcmp(game + k, "\xFF\x90\xA0\x00\x00\x00", 6) || !(s = Stub())) return false;  // call [rax+0xA0]
     const uintptr_t at = reinterpret_cast<uintptr_t>(&g_setFn);
     memcpy(s, "\x49\xBB", 2);  // mov r11,&g_setFn (r11 is free at a call)
     memcpy(s + 2, &at, 8);
     memcpy(s + 10, "\x49\x89\x0B\xFF\xA0\xA0\x00\x00\x00", 9);  // mov [r11],rcx; jmp [rax+0xA0]
     uint8_t p[16];
     memcpy(p, game, 16);
-    const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(s) - static_cast<intptr_t>(Addr(aMarkCall) + 8));
-    p[3] = 0xE8;  // call stub; the callee returns to the nop at 01446488
-    memcpy(p + 4, &r, 4);
-    p[8] = 0x90;
-    Store8(g_at[aMarkCall], p);
-    Store8(g_at[aMarkCall] + 8, p + 8);
+    const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(s) - static_cast<intptr_t>(Addr(aMarkCall) + 5));
+    p[k] = 0xE8;  // call stub; the callee returns to the nop after it
+    memcpy(p + k + 1, &r, 4);
+    p[k + 5] = 0x90;
+    Store8(q, p);
+    Store8(q + 8, p + 8);
     return true;
 }
 
@@ -1490,14 +1530,14 @@ void Install() {
     // Papyrus Tweaks' bSpeedUpNativeCalls jumps from 0144E98D (AttemptCall's CanBeCalledFromTasklets call, 48 8B 01) to its check, which
     // passes any callable native past its exclusions: beside it a mark is a no-op or overrides them, and the overrides pace
     // self-paced loops past the VM's budget (job 1055). PT hooks at SKSEPluginLoad (PT main.cpp:56), before this runs.
-    const bool pt = Read<uint8_t>((Addr(aCheckLoad) + 5)) == 0xE9;
+    const bool pt = Read<uint8_t>(Addr(aCheckCall) - 3) == 0xE9;
     if (pt) Line("Papyrus Tweaks' native speed-up at the callable test: FastMode off, tasklet marks left to it");
     // FastMode: PIN's own fast mode, every kRows row; off beside Papyrus Tweaks' (one fast mode at a time).
     // Marks only with the recorder (Capture) and the overlap check (InstallCheck) in place.
     // Marks also need the section flag (RoundsJob in the job slot, swapped at load).
     const bool job = Read<uintptr_t>(Addr(aJobSlot)) == reinterpret_cast<uintptr_t>(&RoundsJob);
     const bool asked = !pt && on("FastMode", 1), recorder = asked && job && g_callHooked && g_pushHooked && Capture(true),
-               fast = recorder && InstallCheck();
+               fast = recorder && g_checkHooked;
     if (recorder && !fast) Capture(false);
     if (asked && !fast)
         Line("FastMode: off, no VM update job, call or push hook, mark recorder or overlap check (one of them is not "
@@ -1564,6 +1604,9 @@ void OnMessage(Message* m) {
         Install();
     }
     if (m && (m->type == 3 || m->type == 7)) CheckOurs();  // kPostLoadGame, kNewGame
+    if (m && m->type == 1 && g_callHooked && g_pushHooked && Read<uint8_t>(Addr(aCheckCall) - 3) != 0xE9 &&
+        !(g_checkHooked = InstallCheck()))  // kPostPostLoad; beside Papyrus Tweaks' hook Install says so
+        Line("the callable test is not the game's: FastMode off");
 }
 }  // namespace
 
@@ -1581,6 +1624,12 @@ struct SKSEInterface {
     void* (*QueryInterface)(uint32_t);
     uint32_t (*GetPluginHandle)();
 };
+// SKSE64 for 1.5.97 and SKSEVR ask this before Load; SKSE for 1.6 and later reads SKSEPlugin_Version instead.
+struct PluginInfo { uint32_t infoVersion; const char* name; uint32_t version; };
+__declspec(dllexport) bool SKSEPlugin_Query(const SKSEInterface* skse, PluginInfo* info) {
+    info->infoVersion = 1, info->name = "WhirlwindScripts", info->version = SKSEPlugin_Version.pluginVersion;
+    return !skse->isEditor;
+}
 struct PapyrusInterface { uint32_t version; bool (*Register)(bool (*)(uintptr_t)); };
 struct MessagingInterface { uint32_t version; bool (*RegisterListener)(uint32_t, const char*, void (*)(Message*)); };
 
@@ -1617,12 +1666,12 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     for (const Version& v : kVersions)
         if (v.runtime == skse->runtimeVersion) g_ver = &v;
     if (!g_ver) {
-        Line("Whirlwind Scripts - Script Lag Improvements 0.8.0: runtime %08X is not 1.6.640, 1.6.1170 or 1.7.104, "
+        Line("Whirlwind Scripts - Script Lag Improvements 0.8.0: runtime %08X is not 1.5.97, 1.6.640, 1.6.1170, 1.7.104 or VR 1.4.15, "
              "nothing installed", skse->runtimeVersion);
         return false;
     }
     g_at = g_ver->at;
-    Line("Whirlwind Scripts - Script Lag Improvements 0.8.0 for Skyrim SE %s", g_ver->name);
+    Line("Whirlwind Scripts - Script Lag Improvements 0.8.0 for Skyrim %s", g_ver->name);
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {
@@ -1639,7 +1688,8 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
     if (Ini("FastMode", 1) && !(g_callHooked = HookNativeCall())) Line("AttemptFunctionCall's native call is not the game's: FastMode off");
     if (Ini("FastMode", 1) && g_callHooked) {
-        g_pushHooked = CallSite(g_at[aPush], "\x48\x8B\x01\x48\x8B\xD6\xFF\x50\x08", 9, "\x48\x8B\xD6", 3, reinterpret_cast<void*>(&Push));
+        auto* push = reinterpret_cast<uintptr_t*>(Addr(aPush));
+        g_pushHooked = *push == Addr(aPushFn) && Swap(push, 0, reinterpret_cast<void*>(&Push), g_pushNext);
         if (!g_pushHooked) Line("the task-queue push is not the game's: FastMode off");
     }
     return true;

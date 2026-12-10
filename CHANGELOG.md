@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Skyrim SE 1.5.97 and Skyrim VR 1.4.15 are supported: the callable-test patch goes in at SKSE's PostPostLoad (its
+  call crosses a qword there), the task-queue push is hooked at the queue's vtable slot on every version (1.5.97 and
+  VR inline the push into each poster), and the mark recorder finds its call within the qwords.
 - Renamed from Papyrus Improvements NG: the DLL, ini and log are now WhirlwindScripts.dll, WhirlwindScripts.ini and
   WhirlwindScripts.log.
 - Skyrim 1.6.640 and 1.7.104 are supported beside 1.6.1170: one address table per version, the player's
