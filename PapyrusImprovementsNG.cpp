@@ -990,7 +990,6 @@ constexpr Row kFinal[] = {
     {"SoundCategory", "SetVolume", kWrite, kPX, 0, 0, 0},
     {"SoundCategory", "UnMute", kWrite, kPX, tSoundCat, 0, 0},
     {"SoundCategory", "UnPause", kWrite, kPX, tSoundCat, 0, 0},
-    {"Spell", "Unload", kWrite, kPX, 0, 0, 0},
     {"Utility", "GetCurrentGameTime", kRead, 0, 0, 0, 0},
     {"Weapon", "Fire", kWrite, 0, tQueue, 0, 0},
     {"Weather", "FindWeather", kRead, 0, 0, pWeather|pTeleport, 0},
