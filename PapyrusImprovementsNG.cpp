@@ -2,7 +2,7 @@
 // the script VM exists it marks the natives of kRows callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (FastMode, Rollover, NoStackDumps,
-// ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap; FastMode needs the overlap check, the
+// ErrorSkipFormat; FastMode needs the overlap check, the
 // native-call and push hooks and the VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
 // has no write pending (the order ledger). Log:
 // PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at
@@ -28,11 +28,7 @@ char g_dir[MAX_PATH];                              // the DLL's folder, with the
 double g_msPerTick = 0;                            // QueryPerformanceCounter's
 volatile LONG64 g_rollCalls = 0, g_rollTicks = 0;  // the rollover's extra slices and their time
 int g_marks = 0;                                   // the tasklet natives marked
-int g_unmarks = 0;                                 // the natives unmarked (kOther rows without a post)
-volatile LONG64 g_unformatted = 0, g_dropped = 0;  // script errors left unformatted (nothing reads them), dropped (cap)
-volatile LONG64 g_queued = 0, g_written = 0, g_logDropped = 0, g_maxUsed = 0;  // OffThreadLog's entries, ring bytes
-volatile LONG64 g_dumps = 0, g_dumpStacks = 0, g_dumpSkipped = 0;              // DumpStackCap's
-volatile double g_dumpMsMax = 0;                                                 // written by the dumping thread only
+volatile LONG64 g_unformatted = 0;  // script errors left unformatted (nothing reads them)
 volatile LONG64 g_overlap = 0, g_frozen = 0;  // the overlap check: overlaps seen (the first stops PIN's marks), and
 // PIN-marked calls queued while a save froze the VM
 // An argument test at the callable test (TestOk): the guarded reads' (tAvCur..tDistance) and batch 2d's; a refusal
@@ -76,24 +72,79 @@ UINT Ini(const char* k, int d) {
 DWORD WINAPI CountsLoop(void*) {
     for (;;) {
         Sleep(60000);
-        Line("slices rollover=%lld us=%.0f; errors unformatted=%lld dropped=%lld; log "
-             "queued=%lld written=%lld dropped=%lld max_kb=%u; dumps=%lld stacks=%lld skipped=%lld dump_ms_max=%.1f; "
-             "overlap=%lld frozen=%lld ordered=%lld pended=%lld guarded=%lld",
-             g_rollCalls, g_rollTicks * g_msPerTick * 1000,
-             g_unformatted, g_dropped, g_queued, g_written, g_logDropped, static_cast<unsigned>(g_maxUsed / 1024),
-             g_dumps, g_dumpStacks, g_dumpSkipped, g_dumpMsMax, g_overlap, g_frozen, g_ordered, g_pended,
-             g_refused[tAvCur] + g_refused[tAvMax] + g_refused[tAvPct] + g_refused[tDistance]);
-        char b[512];
-        int at = 0;
-        for (int t = 1; t < kTests; ++t) at += _snprintf_s(b + at, sizeof b - at, _TRUNCATE, " %lld", g_refused[t]);
-        Line("2d refused (by test, TestOk order):%s", b);
+        char b[512] = "";  // refusals by test (TestOk's numbering), nonzero only
+        LONG64 refused = 0;
+        for (int t = 1, at = 0; t < kTests; ++t)
+            if (const LONG64 n = g_refused[t]; n)
+                refused += n, at += _snprintf_s(b + at, sizeof b - at, _TRUNCATE, " t%d=%lld", t, n);
+        Line("slices rollover=%lld us=%.0f; errors unformatted=%lld; overlap=%lld frozen=%lld ordered=%lld pended=%lld "
+             "refused=%lld%s",
+             g_rollCalls, g_rollTicks * g_msPerTick * 1000, g_unformatted, g_overlap, g_frozen, g_ordered, g_pended,
+             refused, b);
     }
 }
+
+enum At : uint8_t {
+    aSpinLock,  // BSSpinLock Lock
+    aRollFloor,  // the message slice floor (float)
+    aMsgSlice,  // VM message slice
+    aOverstress,  // StatsEvent overstress check (NoStackDumps)
+    aLogEnabled,  // bEnableLogging
+    aErrFormat,  // error formatter
+    aReadLock,  // BSReadWriteLock read lock
+    aReadUnlock,  // BSReadWriteLock read unlock
+    aScriptCallable,  // ScriptFunction::CanBeCalledFromTasklets
+    aAnimRegistry,  // animation-event registry
+    aProcLists,  // ProcessLists
+    aHighLock,  // high-process lock
+    aNativeCall,  // AttemptFunctionCall's native call
+    aLookupForm,  // LookupByID
+    aAvByName,  // actor value by name
+    aAvInfo,  // actor value infos
+    aAvIndexCur,  // actor value cache index (current)
+    aAvIndexMax,  // actor value cache index (max)
+    aUseTaskQueue,  // ShouldUseTaskQueue
+    aEventHolder,  // ScriptEventSourceHolder
+    aPerkEntry,  // BGSEntryPoint has-entry
+    aAvDerived,  // derived actor value table
+    aRefraction,  // extra-list lookup (refraction)
+    aSky,  // Sky singleton
+    aSoulsTrapped,  // SoulsTrapped event source
+    aInventoryEvents,  // inventory event source
+    aCamera,  // PlayerCamera
+    aDataHandler,  // TESDataHandler
+    aWordLearned,  // WordLearned event source
+    aShoutHasWord,  // TESShout has word
+    aWordUnlockA,  // word unlock event source A
+    aWordUnlockB,  // word unlock event source B
+    aEmptyDoTrap,  // TESObjectREFR's empty DoTrap
+    aObjectiveEvents,  // ObjectiveState event source
+    aQuestEvents,  // QuestStatus event source
+    aTaskInline,  // task posts queue (0: inline)
+    aCheckLoad,  // mov rcx,[rsp+0x50]; mov rax,[rcx] before the callable test
+    aCheckCall,  // the callable test call [rax+0x98]
+    aMarkCall,  // Mark's call [rax+0xA0] qword
+    aVmVtable,  // VM vtable
+    aJobSlot,  // the VM update job slot
+    aVmUpdate,  // VM::Update
+    aVmJob,  // Job_VM_update
+    aPush,  // task-queue push call site
+    kAts
+};
+// The game addresses PIN reads, calls or patches (relative to the image), by game version.
+constexpr uint32_t kAt1170[kAts] = {  // in At order
+    0x1AF7D0, 0x1AD282C, 0x144F620, 0x9C90E1, 0x2019438, 0x142EB00, 0xCC90C0, 0xCC9380, 0x14796D0, 0x31AFBA8,
+    0x20F69B0, 0x319C2B0, 0x144EAF2, 0x1E01A0, 0x43BEA0, 0x20F6310, 0x319B0E0, 0x319B370, 0x6D1EE0, 0x1D5230,
+    0x68CE60, 0x319A460, 0x15EBB0, 0x31390E0, 0x6C8AF0, 0x23C2D0, 0x30FD7F8, 0x20F6320, 0x75C880, 0x380F00,
+    0x75C970, 0x75C6A0, 0x2E1E30, 0x395280, 0x3D8E00, 0x20130B8, 0x144E988, 0x144E990, 0x1446480, 0x1AA0B48,
+    0x2011A90, 0x1444210, 0x6D2CD0, 0x659699};
+const uint32_t* g_at = kAt1170;
+uintptr_t Addr(At a) { return g_exe + g_at[a]; }
 
 // --- installing -----------------------------------------------------------------------------------------------------
 // A BSSpinLock (the VM's typeInfoLock vm+0xC0, its freeze lock vm+0x9384), recursive per thread: Lock 001AF7D0; the
 // unlock is inline in its users (01446280): owner thread id at +0, count at +4.
-void Lock(uintptr_t at) { reinterpret_cast<void (*)(uintptr_t, const char*)>(g_exe + 0x1AF7D0)(at, nullptr); }
+void Lock(uintptr_t at) { reinterpret_cast<void (*)(uintptr_t, const char*)>(Addr(aSpinLock))(at, nullptr); }
 void Unlock(uintptr_t at) {
     auto* l = reinterpret_cast<volatile LONG*>(at);
     if (l[0] != static_cast<LONG>(GetCurrentThreadId())) return;
@@ -101,13 +152,6 @@ void Unlock(uintptr_t at) {
     l[0] = 0;
     MemoryBarrier();
     InterlockedCompareExchange(&l[1], 0, 1);
-}
-
-// Takes a spin flag: pause-spins, then yields the core, so a holder preempted on it gets to run and let go.
-void Acquire(volatile LONG* flag) {
-    for (int n = 0; InterlockedExchange(flag, 1); ++n)
-        if (n < 64) YieldProcessor();
-        else if (!SwitchToThread()) Sleep(0);
 }
 
 // Swaps pointer slot s (of a VM vtable, the job table) for fn; prev gets what it held. False: it changed while swapping.
@@ -137,11 +181,11 @@ uint64_t RolloverUpdate(uintptr_t vm, float ms) {
     const uint64_t r = g_update(vm, ms);
     QueryPerformanceCounter(&t1);
     const float left = ms - static_cast<float>((t1.QuadPart - t0.QuadPart) * g_msPerTick);
-    if (Read<int32_t>(vm + 0x8278) <= 0 || left < Read<float>(g_exe + 0x1AD282C)) return r;
+    if (Read<int32_t>(vm + 0x8278) <= 0 || left < Read<float>(Addr(aRollFloor))) return r;
     Lock(vm + 0x9384);
     if (Read<int32_t>(vm + 0x939C) == 0) {
         uint32_t waiting = 0, queued = 0;  // the slice's stats out-params, unused
-        reinterpret_cast<Slice>(g_exe + 0x144F620)(vm, left, &waiting, &queued);
+        reinterpret_cast<Slice>(Addr(aMsgSlice))(vm, left, &waiting, &queued);
         QueryPerformanceCounter(&t2);
         InterlockedIncrement64(&g_rollCalls);
         InterlockedAdd64(&g_rollTicks, t2.QuadPart - t1.QuadPart);
@@ -173,21 +217,20 @@ void Stop(const char* why);
 // turns PIN's marks off for the session.
 struct Ours { uintptr_t at; size_t n; uint8_t b[16]; };
 Ours g_ours[3];
-volatile LONG g_oursN = 0;  // published after the entry is whole: RoundsJob may already run
+int g_oursN = 0;  // Own and CheckOurs run on the main thread only (plugin load, load messages)
 void Own(uintptr_t at, size_t n) {
-    const LONG i = g_oursN;
-    if (i >= 3) return;
-    g_ours[i].at = at, g_ours[i].n = n, memcpy(g_ours[i].b, reinterpret_cast<void*>(at), n);
-    InterlockedExchange(&g_oursN, i + 1);
+    if (g_oursN >= 3) return;
+    Ours& o = g_ours[g_oursN++];
+    o.at = at, o.n = n, memcpy(o.b, reinterpret_cast<void*>(at), n);
 }
 void CheckOurs() {
-    for (LONG i = 0; i < g_oursN; ++i)
+    for (int i = 0; i < g_oursN; ++i)
         if (memcmp(reinterpret_cast<void*>(g_ours[i].at), g_ours[i].b, g_ours[i].n)) {
             char why[96];
             _snprintf_s(why, sizeof why, _TRUNCATE, "%08llX was changed by another plugin",
                         static_cast<unsigned long long>(g_ours[i].at - g_exe));
             Stop(why);
-            InterlockedExchange(&g_oursN, 0);
+            g_oursN = 0;
         }
 }
 void RoundsJob(void* a, void* b, void* c, void* d) {
@@ -205,7 +248,7 @@ void RoundsJob(void* a, void* b, void* c, void* d) {
 void NoStackDumps() {
     static const uint8_t kOrig[33] = {0x05, 0x88, 0x13, 0, 0, 0x3B, 0xC5, 0x73, 0x18, 0x8B, 0x86, 0xA4, 0x87, 0, 0, 0x05, 0x60,
                                       0xEA, 0, 0, 0x3B, 0xC5, 0x73, 0x09, 0x41, 0xB6, 0x01, 0x89, 0xAE, 0xA4, 0x87, 0, 0};
-    auto* at = reinterpret_cast<uint8_t*>(g_exe + 0x9C90E1);
+    auto* at = reinterpret_cast<uint8_t*>(Addr(aOverstress));
     size_t nops = 0;
     while (nops < sizeof kOrig && at[nops] == 0x90) ++nops;
     if (nops == sizeof kOrig) return void(Line("NoStackDumps: already off (Papyrus Tweaks iStackDumpTimeoutMS=0)"));
@@ -218,99 +261,29 @@ void NoStackDumps() {
     Line("NoStackDumps: 33 bytes at 009C90E1 set to NOP");
 }
 
-// --- script errors (ErrorSkipFormat, ErrorRepeatCap) -------------------------------------------------------------------
+// --- script errors (ErrorSkipFormat) -------------------------------------------------------------------
 // Every VM error is built by the formatter 0142EB00 (stack, message, severity, out, size: "%s: %s\nstack:" and a line
 // per frame into out) and then posted by 0142DD80 (logger, out, severity). Each of the formatter's 65 calls in its 40
 // callers passes out straight to that post and to nothing else (read from the decompile). The post counts the
 // error per thread (hash table logger+0x70 under the lock logger+0x60, read only by CompiledScriptLoader::GetClass
 // 014382B0 through 0142E1E0 and 0142E2C0), writes the text to the Papyrus log when bEnableLogging (byte 02019438) is set
 // (logger vfunc +8, 009A43D0), then sends a LogEvent to the sinks of the source at logger+8 (sinks' count at
-// logger+0x18, pending adds' at logger+0x30). The logger is the VM's (vm+0x80). Neither lever touches the script.
+// logger+0x18, pending adds' at logger+0x30). The logger is the VM's (vm+0x80). The lever does not touch the script.
 using FormatFn = uintptr_t (*)(uintptr_t, const char*, uint32_t, char*, uint32_t);
-using PostFn = uintptr_t (*)(uintptr_t, const char*, uint32_t);
 FormatFn g_format = nullptr;
-PostFn g_post = nullptr;
 bool g_skipFormat = false;         // ErrorSkipFormat
-uint32_t g_cap = 0;                // ErrorRepeatCap: errors formatted and posted per site and second, 0 off
-thread_local bool t_drop = false;  // the formatter dropped this thread's error: its post only counts it
 
-// ErrorRepeatCap's sites, direct-mapped by key (a new key evicts the slot's site), each under its own spin flag.
-struct Site { volatile LONG lock; uint32_t second, posted, dropped; uintptr_t key; };
-Site g_sites[256];
-
-// The post's per-thread count without the post: 0142DD80's lookup, then its insert-or-assign 0142F2C0.
-void CountOnly(uintptr_t logger, uint32_t sev) {
-    if (sev - 1 > 2) return;
-    uintptr_t held;
-    reinterpret_cast<void (*)(uintptr_t*, uintptr_t)>(g_exe + 0x1949B0)(&held, logger + 0x60);  // Mutex::Lock1
-    uint32_t tid = GetCurrentThreadId(), h = 0;
-    reinterpret_cast<void (*)(uint32_t*, uint32_t)>(g_exe + 0xCC83E0)(&h, tid);  // the table's hash
-    struct alignas(8) { uint32_t fatal, error, warning; } c = {};             // an entry's +4, +8, +0xC
-    if (const uintptr_t base = Read<uintptr_t>(logger + 0x90)) {
-        uintptr_t e = base + ((Read<uint32_t>(logger + 0x74) - 1) & h) * 0x18;
-        if (Read<uintptr_t>(e + 0x10))
-            for (;;) {
-                if (Read<uint32_t>(e) == tid) { memcpy(&c, reinterpret_cast<void*>(e + 4), 12); break; }
-                e = Read<uintptr_t>(e + 0x10);
-                if (e == Read<uintptr_t>(logger + 0x80)) break;
-            }
-    }
-    ++(sev == 1 ? c.warning : sev == 2 ? c.error : c.fatal);
-    reinterpret_cast<void (*)(uintptr_t, uint32_t*, void*)>(g_exe + 0x142F2C0)(logger + 0x70, &tid, &c);
-    Unlock(logger + 0x60);
-}
-
-// True: the error at this site is formatted and posted (up to g_cap a second); the first one of a later second first
-// posts how many the site dropped before.
-bool Admit(uintptr_t key, uintptr_t site, uintptr_t logger) {
-    Site& s = g_sites[(key * 0x9E3779B97F4A7C15ull) >> 56];
-    const uint32_t now = static_cast<uint32_t>(GetTickCount64() / 1000);
-    Acquire(&s.lock);
-    if (s.key != key) s.key = key, s.second = now, s.posted = s.dropped = 0;
-    uint32_t dropped = 0;
-    if (s.second != now) dropped = s.dropped, s.second = now, s.posted = s.dropped = 0;
-    const bool ok = s.posted < g_cap;
-    ++(ok ? s.posted : s.dropped);
-    InterlockedExchange(&s.lock, 0);
-    if (dropped) {
-        char b[128];
-        snprintf(b, sizeof b, "Papyrus Improvements NG: suppressed %u repeats of the last error at exe+%llX", dropped,
-                 static_cast<unsigned long long>(site - g_exe));
-        g_post(logger, b, 1);  // a warning: the error count GetClass reads stays as it was
-    }
-    return ok;
-}
-
-// The formatter's detour. ErrorSkipFormat: an empty text when the log is off and no sink is registered (both read every
-// call). ErrorRepeatCap: per site (the call's return address and the erroring frame's function) at most g_cap a second.
+// The formatter's detour: an empty text when the log is off and no sink is registered (both read every call).
 uintptr_t Format(uintptr_t stack, const char* msg, uint32_t sev, char* out, uint32_t size) {
     if (!out || !size) return g_format(stack, msg, sev, out, size);
     const uintptr_t logger = Read<uintptr_t>(g_vm + 0x80);
-    if (g_skipFormat && !Read<uint8_t>(g_exe + 0x2019438) && !Read<uint32_t>(logger + 0x18) &&
+    if (g_skipFormat && !Read<uint8_t>(Addr(aLogEnabled)) && !Read<uint32_t>(logger + 0x18) &&
         !Read<uint32_t>(logger + 0x30)) {
         out[0] = 0;
         InterlockedIncrement64(&g_unformatted);
         return 0;
     }
-    if (g_cap) {
-        const uintptr_t site = reinterpret_cast<uintptr_t>(_ReturnAddress());
-        const uintptr_t top = stack ? Read<uintptr_t>(stack + 0x60) : 0;  // the stack's top frame, its function at +0x10
-        if (!Admit(site ^ (top ? Read<uintptr_t>(top + 0x10) : 0), site, logger)) {
-            out[0] = 0;
-            t_drop = true;
-            InterlockedIncrement64(&g_dropped);
-            return 0;
-        }
-    }
     return g_format(stack, msg, sev, out, size);
-}
-
-// The post's detour: a dropped error is only counted.
-uintptr_t Post(uintptr_t logger, const char* text, uint32_t sev) {
-    if (!t_drop) return g_post(logger, text, sev);
-    t_drop = false;
-    CountOnly(logger, sev);
-    return 0;
 }
 
 // 48 bytes of the stub page near the image (rel32 reach), nullptr when no page could be had.
@@ -360,155 +333,13 @@ void* Detour(uint32_t rva, const char* check, size_t len, void* fn, void** orig,
 
 // The formatter's prologue 48 8B C4 55 41 54 (mov rax,rsp; push rbp; push r12) moves whole to the trampoline: the
 // detour reaches it by a call, so mov rax,rsp there sees the rsp of a direct call.
-void InstallErrorLevers(bool skip, uint32_t cap) {
+void InstallErrorLevers() {
     char why[48] = "";
-    auto o = [](auto& p) { return reinterpret_cast<void**>(&p); };
-    if (cap && !Detour(0x142DD80, "\x40\x53\x55\x56\x57", 5, reinterpret_cast<void*>(&Post), o(g_post), why)) {
-        Line("ErrorRepeatCap=%u: skipped, the post 0142DD80 starts%s", cap, why);
-        cap = 0;
-    } else if (cap) Line("ErrorRepeatCap=%u: installed (post 0142DD80 hooked%s)", cap, why);
-    else Line("ErrorRepeatCap=0: left");
-    if (!skip && !cap) return void(Line("ErrorSkipFormat=0: left"));
-    if (!Detour(0x142EB00, "\x48\x8B\xC4\x55\x41\x54", 6, reinterpret_cast<void*>(&Format), o(g_format), why)) {
-        Line("ErrorSkipFormat=%d: skipped, and the cap with it: the formatter 0142EB00 starts%s", skip, why);
-        return;  // the post's detour, if any, passes everything on: t_drop stays false
-    }
-    g_skipFormat = skip;
-    g_cap = cap;
-    Line(skip ? "ErrorSkipFormat=1: installed (formatter 0142EB00 hooked%s)" : "ErrorSkipFormat=0: left (formatter 0142EB00 hooked%s for the cap)", why);
-}
-
-// --- the Papyrus log off the script threads (OffThreadLog) ----------------------------------------------------------
-// The post's write, SkyrimScript::Logger::PostErrorImpl 009A43D0 (logger, text; ID 53551), stamps, formats and writes
-// the line under the log's mutex. Its detour copies the line into one byte ring and returns; one PIN thread writes the
-// entries in order through the game's own PostErrorImpl. The count and the LogEvent fan-out stay on the caller's thread.
-// No producer waits: a full ring drops the line, and the next one with space first queues a line saying how many.
-// Queued entries are lost on a crash or quit (SKSE64 sends no quit message, so nothing drains them).
-using WriteFn = void (*)(uintptr_t, const char*);
-WriteFn g_write = nullptr;
-struct Entry { uintptr_t logger; uint32_t len; };  // then the text with its NUL; len a multiple of 8. logger 0: the
-                                                   // ring's tail from here is unused, the next entry is at 0
-uint8_t* g_ring = nullptr;
-uint32_t g_ringSize = 0;
-volatile LONG g_ringLock = 0;
-volatile LONG64 g_head = 0, g_tail = 0;  // bytes ever queued (under the lock) and freed (by the log thread)
-LONG64 g_dropsNoted = 0;                 // under the lock: the drops a queued line has reported
-
-// Under the lock: one entry, or false when it does not fit.
-bool Put(uintptr_t logger, const char* text, size_t n) {
-    const uint32_t len = static_cast<uint32_t>(sizeof(Entry) + n + 8) & ~7u;
-    const uint64_t head = g_head, pos = head % g_ringSize, pad = pos + len > g_ringSize ? g_ringSize - pos : 0;
-    const uint64_t used = head - g_tail + pad + len;
-    if (used > g_ringSize) return false;
-    if (pad) *reinterpret_cast<uintptr_t*>(g_ring + pos) = 0;  // pos and pad are multiples of 8: room for logger
-    auto* e = reinterpret_cast<Entry*>(g_ring + (pad ? 0 : pos));
-    *e = {logger, len};
-    memcpy(e + 1, text, n + 1);
-    if (static_cast<LONG64>(used) > g_maxUsed) g_maxUsed = used;
-    InterlockedExchange64(&g_head, static_cast<LONG64>(head + pad + len));  // publishes the entry
-    InterlockedIncrement64(&g_queued);
-    return true;
-}
-
-void Enqueue(uintptr_t logger, const char* text) {
-    if (!Read<uint8_t>(g_exe + 0x2019438)) return;  // bEnableLogging off: as the game
-    const size_t n = strlen(text);
-    Acquire(&g_ringLock);
-    bool ok = true;
-    if (const LONG64 lost = g_logDropped - g_dropsNoted) {
-        char b[160];
-        const int m = snprintf(b, sizeof b, "Papyrus Improvements NG: %lld log lines dropped (log queue full, LogQueueKB=%u)",
-                               lost, g_ringSize / 1024);
-        if ((ok = Put(logger, b, static_cast<size_t>(m)))) g_dropsNoted += lost;
-    }
-    if (!ok || !Put(logger, text, n)) InterlockedIncrement64(&g_logDropped);
-    InterlockedExchange(&g_ringLock, 0);
-}
-
-DWORD WINAPI LogLoop(void*) {
-    for (;;) {
-        const uint64_t head = g_head;
-        uint64_t tail = g_tail;
-        if (tail == head) Sleep(10);
-        for (; tail != head; InterlockedExchange64(&g_tail, static_cast<LONG64>(tail))) {
-            const auto* e = reinterpret_cast<const Entry*>(g_ring + tail % g_ringSize);
-            if (e->logger) g_write(e->logger, reinterpret_cast<const char*>(e + 1)), InterlockedIncrement64(&g_written);
-            tail += e->logger ? e->len : g_ringSize - tail % g_ringSize;
-        }
-    }
-}
-
-// PostErrorImpl's prologue 40 57 48 83 EC 40 (push rdi; sub rsp,0x40) moves whole to the trampoline.
-void InstallOffThreadLog(uint32_t kb) {
-    if (!Read<uint8_t>(g_exe + 0x2019438)) return void(Line("OffThreadLog: bEnableLogging=0, left"));
-    kb = kb < 64 ? 64 : kb > 16384 ? 16384 : kb;
-    g_ringSize = kb * 1024;
-    g_ring = static_cast<uint8_t*>(VirtualAlloc(nullptr, g_ringSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    const HANDLE t = g_ring ? CreateThread(nullptr, 0, &LogLoop, nullptr, 0, nullptr) : nullptr;  // idle until queued
-    if (!t) return void(Line("OffThreadLog: no memory or thread for LogQueueKB=%u, left", kb));
-    char why[48] = "";
-    // An entry hook: PostErrorImpl 009A43D0 has no direct caller and is reached through two pointers (the logger's
-    // vtable 035F11D0 and the global 02019438); one 5-byte E9 others chain through covers both.
-    if (!Detour(0x9A43D0, "\x40\x57\x48\x83\xEC\x40", 6, reinterpret_cast<void*>(&Enqueue), reinterpret_cast<void**>(&g_write), why))
-        Line("OffThreadLog: skipped, PostErrorImpl 009A43D0 starts%s", why);
-    else Line("OffThreadLog: installed (PostErrorImpl 009A43D0 hooked, LogQueueKB=%u)", kb);
-    CloseHandle(t);
-}
-
-// --- the stack dump, bounded (DumpStackCap) -------------------------------------------------------------------------
-// The overstress dump calls the debug interface's slot 1, 0144CF90 (this; ID 104844), which walks every stack and calls
-// 01434160 (stack, frame list, logger; ID 104492) or 01433C60 (stack, logger; ID 104491) per stack. After the cap the
-// per-stack calls return without writing; no caller reads their rax (0144CF90 and its 01457060, read from the disasm).
-// Both are called only from inside 0144CF90, so its count per thread restarts there.
-using DumpFn = void (*)(uintptr_t);
-using StackFn = void (*)(uintptr_t, uintptr_t, uintptr_t);
-using StackVarsFn = void (*)(uintptr_t, uintptr_t);
-DumpFn g_dump = nullptr;
-StackFn g_stack = nullptr;
-StackVarsFn g_stackVars = nullptr;
-uint32_t g_dumpCap = 0;
-thread_local uint32_t t_stacks = 0, t_skipped = 0;
-
-bool StackAdmit() {
-    if (t_stacks < g_dumpCap) return ++t_stacks, true;
-    return ++t_skipped, false;
-}
-void Stack(uintptr_t s, uintptr_t f, uintptr_t l) { if (StackAdmit()) g_stack(s, f, l); }
-void StackVars(uintptr_t s, uintptr_t l) { if (StackAdmit()) g_stackVars(s, l); }
-
-void Dump(uintptr_t self) {
-    t_stacks = t_skipped = 0;
-    LARGE_INTEGER t0, t1;
-    QueryPerformanceCounter(&t0);
-    g_dump(self);
-    QueryPerformanceCounter(&t1);
-    const double ms = (t1.QuadPart - t0.QuadPart) * g_msPerTick;
-    InterlockedIncrement64(&g_dumps);
-    InterlockedAdd64(&g_dumpStacks, t_stacks);
-    InterlockedAdd64(&g_dumpSkipped, t_skipped);
-    if (ms > g_dumpMsMax) g_dumpMsMax = ms;
-    char b[160];
-    snprintf(b, sizeof b, "Papyrus Improvements NG: stack dump wrote %u stacks, skipped %u (DumpStackCap=%u) in %.1f ms",
-             t_stacks, t_skipped, g_dumpCap, ms);
-    reinterpret_cast<PostFn>(g_exe + 0x142DD80)(Read<uintptr_t>(self + 0x60), b, 0);  // the logger the dump writes to
-}
-
-// Entry hooks (5-byte E9, others chain): 0144CF90 is reached only through the VM's vtable at +0x20 (vfunc_1, no
-// direct caller), so its entry serves exactly the slot's callers; 01434160 (four calls in the dump, one in 01457060)
-// and 01433C60 (one call, in the dump) are not widely called, and one entry hook each replaces five call-site patches.
-// Prologues: 0144CF90 40 55 53 56 57 (push rbp/rbx/rsi/rdi), 01434160 48 8B C4 55 57 (mov rax,rsp moves whole, as for
-// the formatter), 01433C60 48 89 54 24 10 (mov [rsp+10],rdx). A per-stack hook that fails leaves that kind uncapped.
-void InstallDumpCap(uint32_t cap) {
-    g_dumpCap = cap < 1 ? 1 : cap > 5000 ? 5000 : cap;
-    char why[48] = "";
-    auto o = [](auto& p) { return reinterpret_cast<void**>(&p); };
-    if (!Detour(0x144CF90, "\x40\x55\x53\x56\x57", 5, reinterpret_cast<void*>(&Dump), o(g_dump), why))
-        return void(Line("DumpStackCap=%u: skipped, the dump 0144CF90 starts%s", g_dumpCap, why));
-    if (!Detour(0x1434160, "\x48\x8B\xC4\x55\x57", 5, reinterpret_cast<void*>(&Stack), o(g_stack), why))
-        Line("DumpStackCap: 01434160 starts%s, its stacks uncapped", why);
-    if (!Detour(0x1433C60, "\x48\x89\x54\x24\x10", 5, reinterpret_cast<void*>(&StackVars), o(g_stackVars), why))
-        Line("DumpStackCap: 01433C60 starts%s, its stacks uncapped", why);
-    Line("DumpStackCap=%u: installed (dump 0144CF90 hooked)", g_dumpCap);
+    if (!Detour(g_at[aErrFormat], "\x48\x8B\xC4\x55\x41\x54", 6, reinterpret_cast<void*>(&Format),
+                reinterpret_cast<void**>(&g_format), why))
+        return void(Line("ErrorSkipFormat: skipped, the formatter 0142EB00 starts%s", why));
+    g_skipFormat = true;
+    Line("ErrorSkipFormat=1: installed (formatter 0142EB00 hooked%s)", why);
 }
 
 // --- the overlap check and the order ledger, at the tasklet call's callable test --------------------------------
@@ -1222,13 +1053,13 @@ using Call = int (*)(uintptr_t, uintptr_t*, void*, void*, uint8_t);
 SRWLOCK g_pinLock = SRWLOCK_INIT;
 thread_local bool t_pinLock = false;
 thread_local uintptr_t t_selfFn = 0, t_selfStack = 0, t_self = 0;  // the inline call Check passed, its self (kExtra)
-void ReadLock(uintptr_t l) { reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCC90C0)(l); }  // BSReadWriteLock, re-entrant
-void ReadUnlock(uintptr_t l) { reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCC9380)(l); }
+void ReadLock(uintptr_t l) { reinterpret_cast<void (*)(uintptr_t)>(Addr(aReadLock))(l); }  // BSReadWriteLock, re-entrant
+void ReadUnlock(uintptr_t l) { reinterpret_cast<void (*)(uintptr_t)>(Addr(aReadUnlock))(l); }
 int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t tasklet) {
     const Call call = reinterpret_cast<Call>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x78));
     uint8_t guard = 0;
     uintptr_t self = 0;
-    if (g_ready && Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) != g_exe + 0x14796D0) {  // not a script function
+    if (g_ready && Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) != Addr(aScriptCallable)) {  // not a script function
         const KindSlot k = KindOf(fn);
         if (k.kind == kOther || k.kind == kWrite) Ledger(*stack, Until());
         for (int b = 0; b < 2; ++b)
@@ -1240,10 +1071,10 @@ int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t t
     if (!guard) return call(fn, stack, logger, vm, tasklet);
     const bool pin = guard & (kPX | kPS);
     if (pin) t_pinLock = true, guard & kPX ? AcquireSRWLockExclusive(&g_pinLock) : AcquireSRWLockShared(&g_pinLock);
-    const uintptr_t reg = guard & kReg ? Read<uintptr_t>(g_exe + 0x31AFBA8) : 0,
-                    proc = guard & kProc ? Read<uintptr_t>(g_exe + 0x20F69B0) : 0,
+    const uintptr_t reg = guard & kReg ? Read<uintptr_t>(Addr(aAnimRegistry)) : 0,
+                    proc = guard & kProc ? Read<uintptr_t>(Addr(aProcLists)) : 0,
                     extra = guard & kExtra && self ? self + (Read<uint8_t>(self + 0x1A) == 0x3C ? 0x48 : 0x70) + 0x18 : 0;
-    if (guard & kHigh) ReadLock(g_exe + 0x319C2B0);
+    if (guard & kHigh) ReadLock(Addr(aHighLock));
     if (reg) Lock(reg + 0x10);
     if (proc) Lock(proc + 0x100), Lock(proc + 0x120);
     if (extra) ReadLock(extra);
@@ -1251,7 +1082,7 @@ int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t t
     if (extra) ReadUnlock(extra);
     if (proc) Unlock(proc + 0x120), Unlock(proc + 0x100);
     if (reg) Unlock(reg + 0x10);
-    if (guard & kHigh) ReadUnlock(g_exe + 0x319C2B0);
+    if (guard & kHigh) ReadUnlock(Addr(aHighLock));
     if (pin) guard & kPX ? ReleaseSRWLockExclusive(&g_pinLock) : ReleaseSRWLockShared(&g_pinLock), t_pinLock = false;
     return r;
 }
@@ -1280,7 +1111,7 @@ bool CallSite(uint32_t rva, const char* game, size_t n, const char* pre, size_t 
     return true;
 }
 bool HookNativeCall() {
-    return CallSite(0x144EAF2, "\x48\x8D\x55\x80\xFF\x50\x78", 7, "\x48\x8D\x55\x80", 4, reinterpret_cast<void*>(&NativeCall));
+    return CallSite(g_at[aNativeCall], "\x48\x8D\x55\x80\xFF\x50\x78", 7, "\x48\x8D\x55\x80", 4, reinterpret_cast<void*>(&NativeCall));
 }
 bool g_callHooked = false;
 
@@ -1289,7 +1120,7 @@ bool g_callHooked = false;
 uintptr_t ObjectForm(uintptr_t object) {
     if (!object) return 0;
     const uint64_t h = Read<uint64_t>(object + 0x20);  // BSScript::Object handle
-    return h >> 48 ? 0 : reinterpret_cast<uintptr_t (*)(uint32_t)>(g_exe + 0x1E01A0)(static_cast<uint32_t>(h));
+    return h >> 48 ? 0 : reinterpret_cast<uintptr_t (*)(uint32_t)>(Addr(aLookupForm))(static_cast<uint32_t>(h));
 }
 // A Variable holding an object (raw type an ObjectTypeInfo, not an array): its Object; else 0.
 uintptr_t VarObject(uintptr_t var) {
@@ -1300,10 +1131,10 @@ uintptr_t VarObject(uintptr_t var) {
 int AvArg(uintptr_t args, uintptr_t self) {
     const char* name = Read<uintptr_t>(args) == 2 ? Read<const char*>(args + 8) : nullptr;  // a string Variable
     if (!name || !self || Read<uint8_t>(self + 0x1A) != 0x3E) return -1;
-    const int av = reinterpret_cast<int (*)(const char*)>(g_exe + 0x43BEA0)(name);  // LookupActorValueByName, 0xA4: none
+    const int av = reinterpret_cast<int (*)(const char*)>(Addr(aAvByName))(name);  // LookupActorValueByName, 0xA4: none
     return av < 0 || av >= 0xA4 || av == 0x1F || av == 0x27 ? -1 : av;
 }
-uint32_t AvFlags(int av) { return Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(g_exe + 0x20F6310) + 8 + av * 8) + 0x60); }
+uint32_t AvFlags(int av) { return Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(Addr(aAvInfo)) + 8 + av * 8) + 0x60); }
 // The actor's cache entries for av are clean or absent, so the getters store nothing.
 bool AvClean(uintptr_t self, int av, uint8_t t) {  // t: tAvCur, tAvMax or tAvPct
     const uintptr_t process = Read<uintptr_t>(self + 0xB8 + 0x40);  // the actor's ActorValueOwner +0x40, as 006B2230
@@ -1316,7 +1147,7 @@ bool AvClean(uintptr_t self, int av, uint8_t t) {  // t: tAvCur, tAvMax or tAvPc
         const uintptr_t entries = Read<uintptr_t>(caches + at);
         return i < 0 || !entries || Read<uint8_t>(entries + static_cast<uintptr_t>(i) * 8 + 4) != 0;
     };
-    return !(t != tAvMax && stale(18, 0x319B0E0, 0x30)) && !(t != tAvCur && stale(19, 0x319B370, 0x48));
+    return !(t != tAvMax && stale(18, g_at[aAvIndexCur], 0x30)) && !(t != tAvCur && stale(19, g_at[aAvIndexMax], 0x48));
 }
 
 // A BSTEventSource (sinks: data +0, count +0x10; pending registrations +0x18, +0x28; its spinlock +0x48) with a sink
@@ -1344,7 +1175,7 @@ bool Foreign(uintptr_t src) {
 // player's form ID 0x14, a bool Variable (type 5, value qword at +8, 009F8180), the owner types NPC_ 0x2B and FACT 0x0B.
 uintptr_t g_player = 0;  // PlayerCharacter, looked up once at install
 bool TestOk(uint8_t t, uintptr_t rbp) {
-    const auto queues = [] { return reinterpret_cast<bool (*)()>(g_exe + 0x6D1EE0)(); };
+    const auto queues = [] { return reinterpret_cast<bool (*)()>(Addr(aUseTaskQueue))(); };
     if (t == tQueue) return queues();
     const uintptr_t args = Read<uintptr_t>(rbp - 0x60);
     const uint32_t n = args ? Read<uint32_t>(rbp - 0x50) : 0;
@@ -1356,10 +1187,10 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     const bool actor = type(self) == 0x3E, npc = actor && Read<uint32_t>(self + 0x14) != 0x14;
     // Event sources (TESTS-1.md): ScriptEventSourceHolder 001D5230 (+0x478 equip, +0x318 container changed, +0x10D8
     // unique ID, +0xD10, +0x630), Inventory 0023C2D0, SoulsTrapped 006C8AF0; each a magic static built at startup.
-    const auto holder = [](uint32_t at) { return reinterpret_cast<uintptr_t (*)()>(g_exe + 0x1D5230)() + at; };
+    const auto holder = [](uint32_t at) { return reinterpret_cast<uintptr_t (*)()>(Addr(aEventHolder))() + at; };
     const auto source = [](uint32_t rva) { return reinterpret_cast<uintptr_t (*)()>(g_exe + rva)(); };
     // BGSEntryPoint 0068CE60: does the actor have a perk entry of this kind (reads; TESTS-2.md)
-    const auto perks = [](uintptr_t a, uint8_t e) { return reinterpret_cast<bool (*)(uintptr_t, uint8_t)>(g_exe + 0x68CE60)(a, e); };
+    const auto perks = [](uintptr_t a, uint8_t e) { return reinterpret_cast<bool (*)(uintptr_t, uint8_t)>(Addr(aPerkEntry))(a, e); };
     const uintptr_t pc = g_player;
     const auto get3D = [](uintptr_t r) {  // TESObjectREFR::Get3D2 002E5770 (vt+0x380): reads its own TLS and loadedData +0x68 > +0x68
         return r && reinterpret_cast<uintptr_t (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(r) + 0x380))(r) != 0;
@@ -1378,15 +1209,15 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     case tFaction0: return type(arg0()) == 0x0B;
     case tAvSet: {  // no cache flag (bits 18, 19) and no update callback 0319A460[av]
         const int av = n == 2 ? AvArg(args, self) : -1;
-        return av >= 0 && !(AvFlags(av) >> 18 & 3) && !Read<uintptr_t>(g_exe + 0x319A460 + av * 8);
+        return av >= 0 && !(AvFlags(av) >> 18 & 3) && !Read<uintptr_t>(Addr(aAvDerived) + av * 8);
     }
     case tAlpha:  // an NPC (po3 Tweaks' first-person alpha fix, in some releases, walks the player's first-person 3D in
                   // Actor::SetAlpha 006C1AA5), no refraction extra (0015EBB0 on the list at +0x70), 0x36's cache clean
-        return npc && !reinterpret_cast<uintptr_t (*)(uintptr_t)>(g_exe + 0x15EBB0)(self + 0x70) && AvClean(self, 0x36, tAvCur);
+        return npc && !reinterpret_cast<uintptr_t (*)(uintptr_t)>(Addr(aRefraction))(self + 0x70) && AvClean(self, 0x36, tAvCur);
     case tOutfit: return type(self) == 0x2B && Read<uint32_t>(self + 0x14) >> 24 != 0xFF;  // not a temporary form
     case tShader: return type(self) == 0x55 && !Read<uintptr_t>(self + 0x160);  // no ambient sound (005CFB40)
     case tSky: {  // the Sky exists and has a current weather (+0x48), so SetWeather does not force one (0040E0C0)
-        const uintptr_t sky = Read<uintptr_t>(g_exe + 0x31390E0);
+        const uintptr_t sky = Read<uintptr_t>(Addr(aSky));
         return sky && Read<uintptr_t>(sky + 0x48);
     }
     case tAvCur:
@@ -1413,16 +1244,16 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
         return type(base) == 0x2B && (!sd || !Read<uint32_t>(sd + 0x1C));
     }
     case tTrapSoul:
-        return actor && type(arg0()) == 0x3E && !Foreign(source(0x6C8AF0)) && !Foreign(holder(0x318)) &&
-               !Foreign(holder(0x10D8)) && !Foreign(source(0x23C2D0));
+        return actor && type(arg0()) == 0x3E && !Foreign(source(g_at[aSoulsTrapped])) && !Foreign(holder(0x318)) &&
+               !Foreign(holder(0x10D8)) && !Foreign(source(g_at[aInventoryEvents]));
     case tRemoveAll: {  // a non-actor reference; the target None or a non-actor reference
         const bool none = vt0 == 0 || (vt0 >= 16 && !(vt0 & 1) && !Read<uintptr_t>(args + 8));
         return type(self) == 0x3D && (none || type(arg0()) == 0x3D) && !Foreign(holder(0x318)) &&
-               !Foreign(holder(0x10D8)) && !Foreign(holder(0xD10)) && !Foreign(holder(0x630)) && !Foreign(source(0x23C2D0));
+               !Foreign(holder(0x10D8)) && !Foreign(holder(0xD10)) && !Foreign(holder(0x630)) && !Foreign(source(g_at[aInventoryEvents]));
     }
     case tFactionSelf: return type(self) == 0x0B;
     case tThird: {  // ThirdPersonState::Begin walks the player's 3D by name only while +0xA0 is null
-        const uintptr_t cam = Read<uintptr_t>(g_exe + 0x30FD7F8), tps = cam ? Read<uintptr_t>(cam + 0x100) : 0;
+        const uintptr_t cam = Read<uintptr_t>(Addr(aCamera)), tps = cam ? Read<uintptr_t>(cam + 0x100) : 0;
         return tps && Read<uintptr_t>(tps + 0xA0);
     }
     case tFavor: return pc && AvClean(pc, 0x11, tAvCur);  // Speechcraft's cache clean (6B2230 rewrites a dirty one)
@@ -1431,21 +1262,21 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     case tRunning: return npc && !(Read<float>(self + 0x200) < 0.0f);  // equipped weight computed (006AB375)
     case tLockBroken: return pc && !perks(pc, 0x10);
     case tTeachWord: {  // no foreign WordLearned sink; every shout holding the word already in the player's base list
-        const uintptr_t word = arg0(), dh = Read<uintptr_t>(g_exe + 0x20F6320);  // TESDataHandler
+        const uintptr_t word = arg0(), dh = Read<uintptr_t>(Addr(aDataHandler));  // TESDataHandler
         const uintptr_t base = pc ? Read<uintptr_t>(pc + 0x40) : 0, sd = base ? Read<uintptr_t>(base + 0xA8) : 0;
-        if (!word || !dh || Foreign(source(0x75C880))) return false;
+        if (!word || !dh || Foreign(source(g_at[aWordLearned]))) return false;
         const uintptr_t shouts = Read<uintptr_t>(dh + 0xB38), known = sd ? Read<uintptr_t>(sd + 0x10) : 0;
         const uint32_t m = known ? Read<uint32_t>(sd + 0x20) : 0;
         for (uint32_t i = 0, c = shouts ? Read<uint32_t>(dh + 0xB48) : 0; i < c; ++i) {
             const uintptr_t sh = Read<uintptr_t>(shouts + i * 8);
-            if (!sh || !reinterpret_cast<uintptr_t (*)(uintptr_t, uintptr_t)>(g_exe + 0x380F00)(sh, word)) continue;
+            if (!sh || !reinterpret_cast<uintptr_t (*)(uintptr_t, uintptr_t)>(Addr(aShoutHasWord))(sh, word)) continue;
             uint32_t j = 0;
             while (j < m && Read<uintptr_t>(known + j * 8) != sh) ++j;
             if (j == m) return false;  // AddShout 006C1740 would grow the base's shout array
         }
         return true;
     }
-    case tUnlockWord: return arg0() && !Foreign(source(0x75C970)) && !Foreign(source(0x75C6A0));
+    case tUnlockWord: return arg0() && !Foreign(source(g_at[aWordUnlockA])) && !Foreign(source(g_at[aWordUnlockB]));
     case tMessage: {  // a message box with a button condition queues (its conditions run on the player)
         if (!self) return false;
         if (!(Read<uint8_t>(self + 0x60) & 1)) return true;  // a notification: no buttons
@@ -1471,7 +1302,7 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
                !Foreign(holder(0x6E0));
     case tLockLevel: return n == 1 && plain(self) && !Foreign(holder(0x6E0));
     case tTrapHit:  // ProcessTrapHit: DoTrap (vt+0x2C0) is TESObjectREFR's empty 002E1E30, not Actor::DoTrap1 00677B70
-        return self && Read<uintptr_t>(Read<uintptr_t>(self) + 0x2C0) == g_exe + 0x2E1E30;
+        return self && Read<uintptr_t>(Read<uintptr_t>(self) + 0x2C0) == Addr(aEmptyDoTrap);
     case tDependent: return plain(self) && type(arg0()) == 0x3D;  // no actor dependent: no ragdoll add (BA63C0)
     case tSelf3D: return plain(self) && get3D(self);
     case tArg03D: {
@@ -1509,7 +1340,7 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
             if (Read<uintptr_t>(d + i * 0x10) == kw) return true;
         return false;
     }
-    case tQuestSinks: return !Foreign(source(0x395280)) && !Foreign(source(0x3D8E00));  // ObjectiveState, QuestStatus
+    case tQuestSinks: return !Foreign(source(g_at[aObjectiveEvents])) && !Foreign(source(g_at[aQuestEvents]));  // ObjectiveState, QuestStatus
     case tWaitPos: return vt0 == 4 && Read<float>(args + 8) > 0.0f;  // a Float argument above 0
     case tSoundCat: return self && !(Read<uint8_t>(self + 0x38) & 1);  // not "mute when submerged" (main 0051C350)
     case tNotProj0: {  // Find*ReferenceOfType: the base not a Projectile (PROJ 0x33)
@@ -1548,7 +1379,7 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     if (!g_ready || !r) return r;
     // ScriptFunction::CanBeCalledFromTasklets 014796D0 (mov al,1): a script function, whose natives are checked
     // one by one.
-    if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) == g_exe + 0x14796D0) return true;
+    if (Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) == Addr(aScriptCallable)) return true;
     const KindSlot slot = KindOf(fn);
     const uint8_t kind = slot.kind;
     if (kind == kPureKind) return true;
@@ -1556,7 +1387,7 @@ bool Check(uintptr_t fn, uintptr_t stack, uintptr_t rbp) {
     if (g_stopped) return false;  // a Stop (overlap, full ledger): PIN's marks are refused before Unmark clears them
     // The game's task posts run inline while 020130B8 is 0 (a data reload, 001B9AB0 l.79-479; exit, 00641C60 l.26):
     // then nothing runs inline here.
-    if (!g_inSection || !Read<uint8_t>(g_exe + 0x20130B8)) return false;
+    if (!g_inSection || !Read<uint8_t>(Addr(aTaskInline))) return false;
     if (const int v = UpdateBeside()) {
         if (v == 1) InterlockedIncrement64(&g_frozen);
         else InterlockedIncrement64(&g_overlap), Stop("overlap: the VM update ran beside a tasklet call");
@@ -1577,16 +1408,16 @@ bool InstallCheck() {
     static const uint8_t b0[8] = {0x48, 0x8B, 0x4C, 0x24, 0x50, 0x48, 0x8B, 0x01},  // 0144E988: rcx = fn, rax = vtable
         b[8] = {0xFF, 0x90, 0x98, 0x00, 0x00, 0x00, 0x84, 0xC0};                      // 0144E990: call [rax+0x98]
     uint8_t* sb = nullptr;
-    if (memcmp(reinterpret_cast<void*>(g_exe + 0x144E988), b0, 8) || memcmp(reinterpret_cast<void*>(g_exe + 0x144E990), b, 8) ||
+    if (memcmp(reinterpret_cast<void*>(Addr(aCheckLoad)), b0, 8) || memcmp(reinterpret_cast<void*>(Addr(aCheckCall)), b, 8) ||
         !(sb = Stub()))
         return false;
     memcpy(sb, "\x48\x8B\xD3\x49\x89\xE8", 6);  // mov rdx,rbx; mov r8,rbp
     AbsJump(sb + 6, reinterpret_cast<uintptr_t>(&Check));
     uint8_t pb[8] = {0xE8, 0, 0, 0, 0, 0x90, 0x84, 0xC0};
-    const int32_t rb = static_cast<int32_t>(reinterpret_cast<intptr_t>(sb) - static_cast<intptr_t>(g_exe + 0x144E995));
+    const int32_t rb = static_cast<int32_t>(reinterpret_cast<intptr_t>(sb) - static_cast<intptr_t>((Addr(aCheckCall) + 5)));
     memcpy(pb + 1, &rb, 4);
-    Store8(0x144E990, pb);
-    Own(g_exe + 0x144E990, 8);
+    Store8(g_at[aCheckCall], pb);
+    Own(Addr(aCheckCall), 8);
     Line("overlap check and order ledger installed (0144E990)");
     return true;
 }
@@ -1609,21 +1440,21 @@ bool Audited(uintptr_t fn) {
 bool Capture(bool on) {
     static const uint8_t game[16] = {0x07, 0x00, 0x00, 0xFF, 0x90, 0xA0, 0x00, 0x00,   // 01446480: ..., call [rax+0xA0]
                                      0x00, 0xEB, 0x5E, 0x48, 0x8B, 0x05, 0x16, 0x3C};  // 01446488: ..., jmp, mov rax,[rip+]
-    if (!on) return Store8(0x1446480, game), Store8(0x1446488, game + 8), true;
+    if (!on) return Store8(g_at[aMarkCall], game), Store8((g_at[aMarkCall] + 8), game + 8), true;
     uint8_t* s = nullptr;
-    if (memcmp(reinterpret_cast<void*>(g_exe + 0x1446480), game, 16) || !(s = Stub())) return false;
+    if (memcmp(reinterpret_cast<void*>(Addr(aMarkCall)), game, 16) || !(s = Stub())) return false;
     const uintptr_t at = reinterpret_cast<uintptr_t>(&g_setFn);
     memcpy(s, "\x49\xBB", 2);  // mov r11,&g_setFn (r11 is free at a call)
     memcpy(s + 2, &at, 8);
     memcpy(s + 10, "\x49\x89\x0B\xFF\xA0\xA0\x00\x00\x00", 9);  // mov [r11],rcx; jmp [rax+0xA0]
     uint8_t p[16];
     memcpy(p, game, 16);
-    const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(s) - static_cast<intptr_t>(g_exe + 0x1446488));
+    const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(s) - static_cast<intptr_t>((Addr(aMarkCall) + 8)));
     p[3] = 0xE8;  // call stub; the callee returns to the nop at 01446488
     memcpy(p + 4, &r, 4);
     p[8] = 0x90;
-    Store8(0x1446480, p);
-    Store8(0x1446488, p + 8);
+    Store8(g_at[aMarkCall], p);
+    Store8((g_at[aMarkCall] + 8), p + 8);
     return true;
 }
 
@@ -1631,7 +1462,7 @@ bool Capture(bool on) {
 void Install() {
     if (!g_vm || !g_dataLoaded || g_installed) return;
     g_installed = true;
-    uintptr_t* vt = reinterpret_cast<uintptr_t*>(g_exe + 0x1AA0B48);  // VM vtable, ID 252631
+    uintptr_t* vt = reinterpret_cast<uintptr_t*>(Addr(aVmVtable));  // VM vtable, ID 252631
     if (Read<uintptr_t>(g_vm) != reinterpret_cast<uintptr_t>(vt)) {
         Line("the script VM's vtable is not exe+1AA0B48: nothing installed");
         return;
@@ -1640,30 +1471,27 @@ void Install() {
     // Papyrus Tweaks' bSpeedUpNativeCalls jumps from 0144E98D (AttemptCall's CanBeCalledFromTasklets call, 48 8B 01) to its check, which
     // passes any callable native past its exclusions: beside it a mark is a no-op or overrides them, and the overrides pace
     // self-paced loops past the VM's budget (job 1055). PT hooks at SKSEPluginLoad (PT main.cpp:56), before this runs.
-    const bool pt = Read<uint8_t>(g_exe + 0x144E98D) == 0xE9;
+    const bool pt = Read<uint8_t>((Addr(aCheckLoad) + 5)) == 0xE9;
     if (pt) Line("Papyrus Tweaks' native speed-up at 0144E98D: FastMode off, tasklet marks left to it");
-    // FastMode: PIN's own fast mode, every Tasklet* switch; off beside Papyrus Tweaks' (one fast mode at a time).
+    // FastMode: PIN's own fast mode, every kRows row; off beside Papyrus Tweaks' (one fast mode at a time).
     // Marks only with the recorder (Capture) and the overlap check (InstallCheck) in place.
     // Marks also need the section flag (RoundsJob in the job slot, swapped at load).
-    const bool job = Read<uintptr_t>(g_exe + 0x2011A90) == reinterpret_cast<uintptr_t>(&RoundsJob);
+    const bool job = Read<uintptr_t>(Addr(aJobSlot)) == reinterpret_cast<uintptr_t>(&RoundsJob);
     const bool asked = !pt && on("FastMode", 1), recorder = asked && job && g_callHooked && g_pushHooked && Capture(true),
                fast = recorder && InstallCheck();
     if (recorder && !fast) Capture(false);
     if (asked && !fast)
-        Line("FastMode: off, no VM update job, call hook, mark recorder or overlap check (02011A90, 0144EAF2, 01446483 "
-             "or 0144E988/0144E990 is not the game's, or no stub page)");
+        Line("FastMode: off, no VM update job, call or push hook, mark recorder or overlap check (02011A90, 0144EAF2, "
+             "00659699, 01446483 or 0144E988/0144E990 is not the game's, or no stub page)");
     const bool rollover = on("Rollover", 1);
     Line("FastMode=%d Rollover=%d", fast, rollover);
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(g_exe + reinterpret_cast<const IMAGE_DOS_HEADER*>(g_exe)->e_lfanew);
     g_imageEnd = g_exe + nt->OptionalHeader.SizeOfImage;
-    g_player = reinterpret_cast<uintptr_t (*)(uint32_t)>(g_exe + 0x1E01A0)(0x14);
-    const bool noDumps = on("NoStackDumps", 1);
-    if (noDumps) NoStackDumps();
+    g_player = reinterpret_cast<uintptr_t (*)(uint32_t)>(Addr(aLookupForm))(0x14);
+    if (on("NoStackDumps", 1)) NoStackDumps();
     else Line("NoStackDumps=0: left");
-    InstallErrorLevers(on("ErrorSkipFormat", 1), Ini("ErrorRepeatCap", 10));
-    if (on("OffThreadLog", 1)) InstallOffThreadLog(Ini("LogQueueKB", 2048));
-    else Line("OffThreadLog=0: left");
-    if (const UINT cap = Ini("DumpStackCap", 500); !noDumps && cap) InstallDumpCap(cap);  // 0: the game's own dump
+    if (on("ErrorSkipFormat", 1)) InstallErrorLevers();
+    else Line("ErrorSkipFormat=0: left");
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     // Two passes: the first records each row's function and kind with the row marked false (queued, the safe state;
     // kPure rows stay true), so the check knows every kind before the second pass marks a row callable.
@@ -1678,7 +1506,7 @@ void Install() {
                 continue;
             }
             if (!callable && !g_setFn) Line("mark: %s.%s not found", r.script, r.name);
-            if (callable) g_marks += on && r.kind != kPureKind, g_unmarks += r.kind == kOther && !r.post;
+            if (callable) g_marks += on && r.kind != kPureKind;
             if (callable || !g_setFn || (r.kind == kOther && !r.post)) continue;
             AddKind({g_setFn, r.kind, r.guard, r.test, static_cast<uint8_t>(r.post & ~oVanilla), r.pend});
         }
@@ -1689,14 +1517,14 @@ void Install() {
         mark(true);
         Capture(false);
     }
-    Line("tasklet natives marked=%d unmarked=%d", g_marks, g_unmarks);
+    Line("tasklet natives marked=%d", g_marks);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_msPerTick = 1000.0 / static_cast<double>(f.QuadPart);
     uintptr_t prev = 0;
     g_update = reinterpret_cast<Update>(vt[4]);
     if (!rollover) Line("Rollover=0: slot 4 left as it is");
-    else if (vt[4] != g_exe + 0x1444210) Line("rollover off: slot 4 is not the game's VM::Update (an earlier swap)");
+    else if (vt[4] != Addr(aVmUpdate)) Line("rollover off: slot 4 is not the game's VM::Update (an earlier swap)");
     else Line("rollover: slot 4 %s", Swap(vt, 4, reinterpret_cast<void*>(&RolloverUpdate), prev)
                                          ? "swapped" : "changed while swapping, not swapped");
     if (const HANDLE t = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr)) CloseHandle(t);
@@ -1777,15 +1605,15 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     }
     // The VM update job: swapped here, before WinMain copies the job table slot into its job list, for the section
     // flag.
-    auto* slot = reinterpret_cast<uintptr_t*>(g_exe + 0x2011A90);
+    auto* slot = reinterpret_cast<uintptr_t*>(Addr(aJobSlot));
     uintptr_t prev = 0;
-    g_job = reinterpret_cast<Job>(g_exe + 0x6D2CD0);
+    g_job = reinterpret_cast<Job>(Addr(aVmJob));
     if (!Ini("FastMode", 1)) Line("FastMode=0: the VM update job, the native-call hook and the push hook stay the game's");
-    else if (*slot != g_exe + 0x6D2CD0) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
+    else if (*slot != Addr(aVmJob)) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
     else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
     if (Ini("FastMode", 1) && !(g_callHooked = HookNativeCall())) Line("0144EAF2 is not AttemptFunctionCall's native call: FastMode off");
     if (Ini("FastMode", 1) && g_callHooked) {
-        g_pushHooked = CallSite(0x659699, "\x48\x8B\x01\x48\x8B\xD6\xFF\x50\x08", 9, "\x48\x8B\xD6", 3, reinterpret_cast<void*>(&Push));
+        g_pushHooked = CallSite(g_at[aPush], "\x48\x8B\x01\x48\x8B\xD6\xFF\x50\x08", 9, "\x48\x8B\xD6", 3, reinterpret_cast<void*>(&Push));
         if (!g_pushHooked) Line("00659699 is not the game's task-queue push: FastMode off");
     }
     return true;

@@ -12,7 +12,10 @@
   game's own dump. The sound-condition hook (00325D1C) is gone: only script threads take the plugin's lock.
   One table and one switch: every Tasklet* switch and WritersAB are removed; FastMode covers all 492 moved functions
   (285 behind checks). FastMode needs the task-queue push hook too. Another plugin writing over the three patches
-  FastMode rests on (seen when a save loads or a new game starts) turns its marks off for the session.
+  FastMode rests on (seen when a save loads or a new game starts) turns its marks off for the session. The minute counts line ends `refused=<n>` with the refusals by
+  test (`t<test>=<n>`, nonzero only); the separate "2d refused" line and `guarded=` are gone.
+  Removed DumpStackCap, OffThreadLog (with LogQueueKB) and ErrorRepeatCap: each served only players with Papyrus
+  logging on or stack dumps on, and the game's own handling serves them. The counts line loses their counts.
 - 0.7.0. A script now always sees its own earlier changes. Many game functions only hand their change to the game,
   which applies it after the script update; a function moved to run at once could read the old state (IsInFaction
   after the script's own AddToFaction, IsDead after Kill, HasMagicEffectWithKeyword after RemoveSpell, IsStopping

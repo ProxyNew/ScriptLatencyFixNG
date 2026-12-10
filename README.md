@@ -5,7 +5,7 @@ engine schedules its own work; it does not change what any script does, and it s
 
 ## What it does
 
-Every switch is on by default; ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
+Every switch is on by default.
 
 - `NoStackDumps`: the engine never starts a Papyrus stack dump when it is overloaded. A dump stalls the game while it
   writes every running script's stack; measured under a heavy script load, the worst frame went from about 1.5 s to
@@ -37,14 +37,6 @@ Every switch is on by default; ErrorRepeatCap defaults to 10, DumpStackCap to 50
   Only one of the two fast modes runs at a time.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
   off and no log listener is registered). The error is still counted and posted, with an empty text.
-- `ErrorRepeatCap`: at most this many errors a second per error site (the engine's error site and the script function)
-  are built and logged; the rest are counted but not logged, and once a second the site logs `Papyrus Improvements NG:
-  suppressed <n> repeats of the last error at <site>`. 0 turns it off.
-- `OffThreadLog`: Papyrus log lines are written by the plugin's own thread; the script thread that logs one only copies
-  it into a queue of `LogQueueKB` (default 2048, 64 to 16384). A line reaches Papyrus.0.log up to about 10 ms later and
-  is stamped then. When the queue is full the line is dropped, and the log later says how many were.
-- `DumpStackCap` (default 500, 1 to 5000): with `NoStackDumps=0`, a stack dump writes at most this many stacks, then logs
-  `Papyrus Improvements NG: stack dump wrote <n> stacks, skipped <m> (DumpStackCap=<cap>) in <t> ms`.
 
 
 Every patch is written while the plugin loads or the data loads, before any game thread runs the patched code.
@@ -64,10 +56,6 @@ NoStackDumps=1
 Rollover=1
 FastMode=1
 ErrorSkipFormat=1
-ErrorRepeatCap=10
-OffThreadLog=1
-LogQueueKB=2048
-DumpStackCap=500
 ```
 
 The log, `PapyrusImprovementsNG.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
@@ -84,8 +72,6 @@ log (beside the DLL when that folder is missing): what was installed, then one c
 - Only 1.6.1170 is supported.
 - Quest stage and running checks may see another script's SetStage, Start or Stop one frame later; a script always sees its own.
 - A game function another plugin has already hooked is skipped, with a log line. No known mod hooks the ones used here.
-- ErrorRepeatCap: the suppressed count of a site's last second is logged only when that site errors again; more than
-  256 sites at once share slots and evict each other (counts restart).
 - Overlap check (with FastMode): every native PIN marks rests on the game's script update never running beside a
   script thread. If a PIN-marked call sees it running, every PIN mark turns off for the session and the log says so
   (overlap); while a save freezes the scripts, that call waits as before (frozen). An update that starts after the
@@ -97,18 +83,16 @@ log (beside the DLL when that folder is missing): what was installed, then one c
   change.
 - FastMode is off, and the log says which, when the VM update job slot (02011A90), the native-call site (0144EAF2) or
   the task-queue push (00659699), the mark recorder or the check (01446483, 0144E988/0144E990) is not the game's.
-- ErrorSkipFormat and ErrorRepeatCap also apply to Debug.Trace and TraceStack lines, which take the same route; an
-  error the cap drops reaches no log-event listener either.
-- `DumpStackCap=0` leaves the game's own dump (with `NoStackDumps=0`).
+- ErrorSkipFormat also applies to Debug.Trace and TraceStack lines, which take the same route.
 - A game or SKSE function another plugin has registered its own code for is left on the game's route, with a log line;
   one re-registered after the game's data has loaded is not seen.
 - Another plugin that writes at the native-call site (0144EAF2), the callable test (0144E990) or the task push
   (00659699) after this plugin turns its marks off for the session, with the site in the log: a hook there cannot be
-  chained safely.
+  chained safely. The check runs when a save loads or a new game starts, so a write after that is seen at the next
+  load.
 - po3 Tweaks' fast RandomInt and RandomFloat mark the same two functions FastMode marks; with both, they follow
   this plugin's rules (at once only in the script update).
 - Papyrus Tweaks' `DisableFastMode()` is not read: no mod is known to call it.
-- OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
 
 ## Build
 
