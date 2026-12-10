@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>slft_writer</AssemblyName>
+  </PropertyGroup>
+  <!-- Mutagen from a folder that holds its DLLs: -p:MutagenDir=<folder> -->
+  <ItemGroup>
+    <Reference Include="$(MutagenDir)\*.dll" Exclude="$(MutagenDir)\CreationKitMcp.dll"><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>
