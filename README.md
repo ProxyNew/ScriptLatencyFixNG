@@ -13,55 +13,36 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   17 ms. The patch is written only when the game's bytes are the expected ones, and the log says which.
 - `Rollover`: the engine's message slice (latent functions returning to their scripts) also gets the frame time the
   engine's other script work left unused.
-- `TaskletNatives`: a few read-only functions (Game.GetPlayer, Utility.GetCurrentRealTime, Weather.GetCurrentWeather,
-  ObjectReference.Is3DLoaded, GetPositionX/Y/Z, Quest.IsStageDone, GetCurrentStageID, IsRunning,
-  IsCompleted, Utility.RandomFloat, RandomInt, GetCurrentGameTime, Actor.IsDead, IsWeaponDrawn, GetCombatTarget,
-  ObjectReference.GetCurrentLocation, GetLinkedRef, GetAngleX/Y/Z, Quest.IsStopping) run straight away instead of
-  waiting for a later slice.
-- `TaskletRegistrations`: RegisterForSingleUpdate, RegisterForUpdate, RegisterForUpdateGameTime, UnregisterForUpdate and
-  UnregisterForUpdateGameTime on effects and forms register or unregister at once, as on aliases. It has its own
-  switch: TaskletNatives=0, which in 0.4.0 left every function waiting, no longer turns this off.
-- `TaskletActorReads`: seven actor and inventory reads (Actor.IsInCombat, IsInFaction, GetFactionRank, IsSneaking, ObjectReference.GetItemCount, Form.HasKeyword,
-  FormList.GetAt) run at once; ReferenceAlias.ForceRefTo, Clear and FormList.AddForms then wait a slice, so nothing
-  writes that data during a read.
-- `TaskletLatent`: Utility.Wait, WaitMenuMode, WaitGameTime and RegisterForSingleUpdateGameTime on forms and effects
-  start their wait or registration at once instead of a slice later, as the game's own Enable does.
-- `TaskletFunctors`: ObjectReference.MoveTo, SetPosition, SetAngle, RemoveItem and MoveToMyEditorLocation
-  hand their change to the game at once
-  instead of waiting a slice; the game applies it at the same point as before (after the frame's render).
-- `TaskletWriters`: writers that change game data only under a lock, the game's queue or one aligned store
-  (ObjectReference.BlockActivation, Utility.SetINIFloat, Actor.RemoveSpell, SKSE's Form.SetWeight, and
-  Location.SetKeywordData under the plugin's own lock, now taken around the whole call) run at once instead of waiting a slice. RemoveSpell still only
-  queues the removal, which the game applies where it did before.
-- `TaskletCheapReads`: ten reads that write nothing (Location.IsChild, Weather.GetClassification, SKSE's Form.GetWeight,
-  Actor.IsCommandedActor, GetSleepState, ObjectReference.GetParentCell, GetWorldSpace, GetEditorLocation,
-  Package.GetTemplate, Cell.IsInterior) run at once. Most read one stored value; GetWorldSpace and GetEditorLocation
-  look the cell and its location up the way GetCurrentLocation does.
-- `TaskletParity`: ten reads Papyrus Tweaks' fast mode also runs at once (Cell.IsAttached,
-  ObjectReference.GetBaseObject, FormList.GetSize, HasForm, Actor.IsEquipped, GetEquippedWeapon,
-  HasMagicEffectWithKeyword, Game.FindClosestActor, FindClosestReferenceOfAnyTypeInList,
-  FindRandomReferenceOfAnyTypeInList) run at once. It needs TaskletActorReads, whose guard keeps their writers waiting.
-- `TaskletAudited`: 113 reads and 66 writes (FastMode) a full audit of the game's native functions found safe to run
-  at once: each reads or writes only data no other thread changes during the script update, or only hands its work
-  to the game for later, and none sends a game event that other mods listen to.
-  It also runs 19 guarded rows whose guard is the order ledger (a script's read waits for its own earlier write, as
-  before), and with TaskletActorReads 62 more under the plugin's own lock, which every call of such a native takes, so
-  two scripts never change the same flags at once. SKSE's UI.OpenCustomMenu and CloseCustomMenu, which post to the
-  same UI message queue as the moved menu natives, then wait a slice. With both switches, 27 more (and HasMagicEffectWithKeyword, from TaskletParity) run at once only when
-  their arguments pass a test (the reference is a plain one, its 3D is loaded, the game would queue the work anyway, a
-  bool is true, an owner has the right type), else they wait a slice; SKSE's Form.SetPlayerKnows then waits a slice.
-- Guarded functions (TaskletAudited with TaskletActorReads, 0.8.0): 255 game functions, each decided by a full audit
-  and a second independent review, run at once only when their own checks pass, else they wait a slice as in the
-  unmodded game. A check may test the arguments (a plain reference, loaded 3D, an item without an equip slot, a bool's
-  value), refuse while the game still has work queued that the function would read (a queued task for the same
-  reference, a kill, a spell or perk change, a quest stop, a weather change, the player's teleport), or refuse while a
-  mod listens to the game event the function would send. Writers that share data take the plugin's lock, so no two
-  of them change the same data at once; some also take the game's own lock around the call. Only a script thread
-  takes the plugin's lock, before the function starts and holding no game lock, so a thread holding a game lock never
-  waits for it. Functions named under an earlier switch that now carry
-  such a check need these two switches too. UnequipAll, UnequipItemSlot, Disable/EnablePlayerControls, AdvanceSkill,
-  SetPlayerAIDriven and Utility.GameTimeToString wait a slice, as do PapyrusUtil's free-camera functions and SKSE's
-  leveled-list getters and setters, so they never run beside a moved writer of the same data.
+- `TaskletAudited` with `TaskletActorReads` (the main table, 0.8.0): 250 game functions, each decided by a full audit
+  of the game's code and a second independent review, run at once when their own checks pass, else they wait a slice
+  as in the unmodded game. A check may test the arguments (a plain reference, loaded 3D, an item without an equip
+  slot, a bool's value), refuse while the game still has work queued that the function would read (a queued task for
+  the same reference, a kill, a spell or perk change, a quest stop, a weather change, the player's teleport), or
+  refuse while a mod listens to the game event the function would send. Writers that share data take the plugin's
+  lock, so no two of them change the same data at once; some also take the game's own lock around the call. Only a
+  script thread takes the plugin's lock, before the function starts and holding no game lock, so a thread holding a
+  game lock never waits for it. This table includes most functions the older switches below once listed (MoveTo,
+  SetPosition, GetActorValue, IsInFaction, GetItemCount and others): they follow these two switches now.
+- `TaskletAudited` also runs, without the main table's checks, functions that read or write only data no other thread
+  changes during the script update, or only hand their work to the game for later: 92 reads and 63 writes; 8 more
+  wait for the script's own earlier changes; with `TaskletActorReads`, 51 more under the plugin's lock.
+- With `TaskletAudited` or `TaskletActorReads`, these always wait a slice, so they never run beside a moved function
+  that changes the same data: ReferenceAlias.ForceRefTo and Clear, FormList.AddForms, SKSE's UI.OpenCustomMenu,
+  CloseCustomMenu and Form.SetPlayerKnows, Game.SetGameSettingString, SKSE's leveled-list getters and setters, and
+  PapyrusUtil's free-camera functions. UnequipAll, UnequipItemSlot, EquipItem, UnequipItem, SetOutfit, EquipShout,
+  UnequipShout, RemoveShout, Spell.Unload, Disable/EnablePlayerControls, AdvanceSkill, SetPlayerAIDriven and
+  Utility.GameTimeToString stay on the game's route.
+- The older switches, each still on its own: `TaskletNatives` (Game.GetPlayer, Utility.GetCurrentRealTime,
+  RandomFloat, RandomInt, ObjectReference.Is3DLoaded, GetLinkedRef, Actor.IsWeaponDrawn); `TaskletRegistrations`
+  (RegisterForSingleUpdate, RegisterForUpdate, RegisterForUpdateGameTime and their Unregister calls on effects and
+  forms, at once as on aliases); `TaskletLatent` (Utility.Wait, WaitMenuMode, WaitGameTime and
+  RegisterForSingleUpdateGameTime on forms and effects start their wait at once, as the game's own Enable does);
+  `TaskletWriters` (ObjectReference.BlockActivation, Utility.SetINIFloat, Actor.RemoveSpell, SKSE's Form.SetWeight:
+  each changes data under a lock, through the game's queue or with one aligned store; RemoveSpell only queues the
+  removal); `TaskletCheapReads` (Location.IsChild, Weather.GetClassification, SKSE's Form.GetWeight,
+  Actor.IsCommandedActor, GetSleepState, ObjectReference.GetWorldSpace, Package.GetTemplate, Cell.IsInterior);
+  `TaskletParity` (ObjectReference.GetBaseObject, needs TaskletActorReads). Math functions, GlobalVariable.GetValue,
+  Game.GetForm and a few alias reads run at once with FastMode alone.
 - Every function above runs at once only during the engine's script update, never in the two later passes where the
   engine also resumes scripts (beside the render and after it), and never right after the same script changed
   something the game applies later (an item, a spell, a move, a quest stop): then it waits for the next slice as in
@@ -85,7 +66,7 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   `Papyrus Improvements NG: stack dump wrote <n> stacks, skipped <m> (DumpStackCap=<cap>) in <t> ms`.
 
 
-The game's code is patched with a single write, so no thread can run a half-written patch.
+Every patch is written while the plugin loads or the data loads, before any game thread runs the patched code.
 
 ## Requirements
 
@@ -105,7 +86,6 @@ TaskletNatives=1
 TaskletRegistrations=1
 TaskletActorReads=1
 TaskletLatent=1
-TaskletFunctors=1
 TaskletCheapReads=1
 TaskletParity=1
 TaskletAudited=1
@@ -118,9 +98,8 @@ TaskletWriters=1
 WritersAB=0
 ```
 
-`WritersAB` (seconds, 0 off) is for measuring: it turns the TaskletWriters marks, the update registrations above
-RegisterForSingleUpdate and the TaskletFunctors marks off and on with that period and logs each flip; it starts off, or
-on with `WritersABOnFirst=1`.
+`WritersAB` (seconds, 0 off) is for measuring: it turns the TaskletWriters marks and the update registrations above
+RegisterForSingleUpdate off and on with that period and logs each flip; it starts off, or on with `WritersABOnFirst=1`.
 
 The log, `PapyrusImprovementsNG.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own
 log (beside the DLL when that folder is missing): what was installed, then one counts line a minute.
@@ -146,6 +125,12 @@ log (beside the DLL when that folder is missing): what was installed, then one c
   or the check's code (01446483, 0144E988/0144E990), FastMode is off.
 - TaskletRegistrations and TaskletWriters: an update registration, an activation block, an ini value, a spell removal, a
   weight or a location's keyword data may take effect one frame earlier than before, so its order against another script's queued call may change.
+- FastMode is off, and the log says which, when the VM update job slot (02011A90), the native-call site (0144EAF2) or
+  the mark recorder or check (01446483, 0144E988/0144E990) is not the game's; the main table is off when the task-queue
+  push (00659699) is not.
+- ErrorSkipFormat and ErrorRepeatCap also apply to Debug.Trace and TraceStack lines, which take the same route; an
+  error the cap drops reaches no log-event listener either.
+- `DumpStackCap=0` leaves the game's own dump (with `NoStackDumps=0`).
 - OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
 
 ## Build

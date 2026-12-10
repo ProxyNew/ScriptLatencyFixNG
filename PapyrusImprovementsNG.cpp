@@ -2,7 +2,7 @@
 // the script VM exists it marks the natives of kTasklet callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (TaskletNatives, TaskletRegistrations,
-// TaskletActorReads, TaskletLatent, TaskletFunctors, TaskletWriters, TaskletCheapReads, TaskletParity, TaskletAudited,
+// TaskletActorReads, TaskletLatent, TaskletWriters, TaskletCheapReads, TaskletParity, TaskletAudited,
 // Rollover, NoStackDumps, ErrorSkipFormat, ErrorRepeatCap, OffThreadLog, LogQueueKB, DumpStackCap, WritersAB,
 // WritersABOnFirst; FastMode gates every Tasklet* switch, and needs the overlap check, the native-call hook and the
 // VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack
@@ -1508,8 +1508,8 @@ bool InstallCheck() {
 // --- the mark recorder; WritersAB (measuring): the new marks flipped in one launch -----------------------------------
 // While Install marks, a stub at 01446280's call of the IFunction's slot +0xA0 (01446483, call [rax+0xA0]; a call site
 // only slot 25 uses, and it also sees SKSE's natives, whose own slot +0xA0 never reaches the game's 0143DBF0) records
-// each IFunction marked: all go to g_kinds (the check), and with WritersAB kWriters, kGuarded, kRegister from
-// kRegisterAB and kFunctors also to g_abFns. Then the game's
+// each IFunction marked: all go to g_kinds (the check), and with WritersAB kWriters and kRegister from kRegisterAB
+// also to g_abFns. Then the game's
 // bytes return and a thread stores those functions' callable byte +0x41 (read at 0144E990) every s seconds, logging
 // writers=<0|1> qpc= time=. A store races one call's choice between inline and queued, both safe; slot 25 is never
 // called again. The first arm is WritersABOnFirst's.
@@ -1585,14 +1585,14 @@ void Install() {
              "or 0144E988/0144E990 is not the game's, or no stub page)");
     const bool tasklets = fast && on("TaskletNatives", 1), registrations = fast && on("TaskletRegistrations", 1),
                actorReads = fast && on("TaskletActorReads", 1), latent = fast && on("TaskletLatent", 1),
-               functors = fast && on("TaskletFunctors", 1), writers = fast && on("TaskletWriters", 1),
+               writers = fast && on("TaskletWriters", 1),
                cheapReads = fast && on("TaskletCheapReads", 1),
                parity = actorReads && on("TaskletParity", 1), audited = fast && on("TaskletAudited", 1),
                final = audited && actorReads && g_pushHooked,  // kFinal: the pending set
                rollover = on("Rollover", 1);  // parity needs the guard
     Line("FastMode=%d TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d "
-         "TaskletFunctors=%d TaskletWriters=%d TaskletCheapReads=%d TaskletParity=%d TaskletAudited=%d (rows with guards %d) Rollover=%d", fast,
-         tasklets, registrations, actorReads, latent, functors, writers, cheapReads, parity, audited, final, rollover);
+         "TaskletWriters=%d TaskletCheapReads=%d TaskletParity=%d TaskletAudited=%d (rows with guards %d) Rollover=%d", fast,
+         tasklets, registrations, actorReads, latent, writers, cheapReads, parity, audited, final, rollover);
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(g_exe + reinterpret_cast<const IMAGE_DOS_HEADER*>(g_exe)->e_lfanew);
     g_imageEnd = g_exe + nt->OptionalHeader.SizeOfImage;
     g_player = reinterpret_cast<uintptr_t (*)(uint32_t)>(g_exe + 0x1E01A0)(0x14);
