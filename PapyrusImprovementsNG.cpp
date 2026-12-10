@@ -824,7 +824,7 @@ constexpr Row kFinal[] = {
     {"Actor", "SetRestrained", kWrite, kPX, tFalse0, 0, 0},
     {"Actor", "SetSubGraphFloatVariable", kWrite, 0, 0, 0, 0},
     {"Actor", "StartCannibal", kWrite, kPX, tNotPlayer, 0, 0},
-    {"Actor", "StartCombat", kWrite, 0, 0, pSelf|pArg0, 0},
+    {"Actor", "StartCombat", kWrite, 0, 0, pKill|pCombat, 0},
     {"Actor", "StopCombat", kWrite, kPX, tCombat, 0, 0},
     {"Actor", "TrapSoul", kWrite, kPX, tTrapSoul, 0, 0},
     {"Actor", "UnequipItem", kWrite, kPX, tEquip, 0, 0},
@@ -906,6 +906,8 @@ constexpr Row kFinal[] = {
     {"ObjectReference", "CalculateEncounterLevel", kRead, 0, 0, 0, 0},
     {"ObjectReference", "CreateDetectionEvent", kWrite, kPX, tSelf, 0, 0},
     {"ObjectReference", "Delete", kWrite, kPX, tQueueSelf, 0, oFunctor},
+    {"ObjectReference", "DisableNoWait", kOther, 0, 0, 0, oFunctor|oVanilla},
+    {"ObjectReference", "EnableNoWait", kOther, 0, 0, 0, oFunctor|oVanilla},
     {"ObjectReference", "GetAllItemsCount", kRead, kPS, 0, pKill, 0},
     {"ObjectReference", "GetAngleX", kRead, 0, 0, pTeleport, 0},
     {"ObjectReference", "GetAngleY", kRead, 0, 0, pTeleport, 0},
@@ -969,7 +971,7 @@ constexpr Row kFinal[] = {
     {"Quest", "IsObjectiveCompleted", kRead, 0, 0, pQuest, 0},
     {"Quest", "IsObjectiveDisplayed", kRead, 0, 0, pQuest, 0},
     {"Quest", "IsObjectiveFailed", kRead, 0, 0, pQuest, 0},
-    {"Quest", "IsRunning", kRead, 0, 0, pQuest, 0},
+    {"Quest", "IsRunning", kRead, 0, tQuestClean, pQuest, 0},
     {"Quest", "IsStageDone", kRead, 0, 0, pQuest, 0},
     {"Quest", "IsStarting", kRead, 0, 0, pQuest, 0},
     {"Quest", "IsStopped", kRead, 0, 0, pQuest, 0},
@@ -1075,7 +1077,12 @@ bool Ledger(uintptr_t stack, LONG until) {
 // --- work pending for the main thread ---------------------------------------------------------------------------
 // The epoch through which work posted now stays unapplied: posted in the section, Job_Post_process applies it this
 // frame; anywhere else, by the next section's end at the latest.
-LONG Until() { return g_epoch + !g_inSection; }
+// g_inSection first: RoundsJob raises g_epoch before it sets g_inSection, so a read at the section's start gets the new
+// epoch (late, safe), never the old one with the section's 0.
+LONG Until() {
+    const bool in = g_inSection;
+    return g_epoch + !in;
+}
 void Raise(volatile LONG* at, LONG until) {
     for (LONG v = *at; v < until && InterlockedCompareExchange(at, until, v) != v; v = *at) {}
 }
@@ -1153,7 +1160,7 @@ int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t t
     uintptr_t self = 0;
     if (g_ready && Read<uintptr_t>(Read<uintptr_t>(fn) + 0x98) != g_exe + 0x14796D0) {  // not a script function
         const KindSlot k = KindOf(fn);
-        if (k.kind == kOther || k.kind == kWrite) Ledger(*stack, g_epoch + !g_inSection);
+        if (k.kind == kOther || k.kind == kWrite) Ledger(*stack, Until());
         for (int b = 0; b < 2; ++b)
             if (k.post >> b & 1) Raise(&g_postUntil[b], Until());
         guard = t_pinLock ? k.guard & ~(kPX | kPS) : k.guard;
