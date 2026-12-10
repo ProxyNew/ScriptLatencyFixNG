@@ -1,12 +1,11 @@
-// Papyrus Improvements NG 0.8.0: an SKSE plugin for Skyrim SE 1.6.640, 1.6.1170 and 1.7.104 without CommonLib. When the data has loaded and
-// the script VM exists it marks the natives of kRows callable from tasklets through the VM's slot 25, and with
-// Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
-// leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (FastMode, Rollover, NoStackDumps,
-// ErrorSkipFormat; FastMode needs the overlap check, the native-call and push hooks and the VM update job swap).
-// PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling stack has no write
-// pending (the order ledger). Log:
-// PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at
-// 0144E98D) FastMode is off.
+// Papyrus Improvements NG 0.8.0: an SKSE plugin for Skyrim SE 1.6.640, 1.6.1170 and 1.7.104 without CommonLib. When
+// the data has loaded and the script VM exists it marks the natives of kRows callable from tasklets through the VM's
+// slot 25, and with Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time
+// VM::Update's other shares leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (FastMode,
+// Rollover, NoStackDumps, ErrorSkipFormat; FastMode needs the overlap check, the native-call and push hooks and the
+// VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only while the calling
+// stack has no write pending (the order ledger). Log: PapyrusImprovementsNG.log in Documents\My Games\<game>\SKSE.
+// Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) FastMode is off.
 #define NOMINMAX
 #include <windows.h>
 #include <shlobj.h>
@@ -151,13 +150,13 @@ constexpr uint32_t kAt1104[kAts] = {  // 1.7.104 (versions/PORT-1.7.104.md)
     0x20B4E70, 0x14B0220, 0x6E57D0, 0x66C089};
 // The runtimes PIN supports (SKSE's runtimeVersion), each with its addresses, the PlayerCharacter teleport-request
 // byte (pTeleport) and the natives that stay queued on it (versions/port-<v>.tsv: QUEUE rows that exist there).
-struct Version { uint32_t runtime; const char* name; const uint32_t* at; uint16_t teleport; const char* queued[3]; };
+struct Version { uint32_t runtime; const char* name; const uint32_t* at; uint16_t teleport; const char* queued[3][2]; };
 constexpr uint32_t Runtime(uint32_t major, uint32_t minor, uint32_t build) { return major << 24 | minor << 16 | build << 4; }
 constexpr Version kVersions[] = {
     {Runtime(1, 6, 1170), "1.6.1170", kAt1170, 0x68A, {}},
     {Runtime(1, 6, 640), "1.6.640", kAt640, 0x68A, {}},
     // SKSE's 1.7.104 build of Form.GetWeight and SetWeight was not read.
-    {Runtime(1, 7, 104), "1.7.104", kAt1104, 0x692, {"Form.GetWeight", "Form.SetWeight"}},
+    {Runtime(1, 7, 104), "1.7.104", kAt1104, 0x692, {{"Form", "GetWeight"}, {"Form", "SetWeight"}}},
 };
 const Version* g_ver = &kVersions[0];
 const uint32_t* g_at = kAt1170;
@@ -1492,7 +1491,7 @@ void Install() {
     // passes any callable native past its exclusions: beside it a mark is a no-op or overrides them, and the overrides pace
     // self-paced loops past the VM's budget (job 1055). PT hooks at SKSEPluginLoad (PT main.cpp:56), before this runs.
     const bool pt = Read<uint8_t>((Addr(aCheckLoad) + 5)) == 0xE9;
-    if (pt) Line("Papyrus Tweaks' native speed-up at 0144E98D: FastMode off, tasklet marks left to it");
+    if (pt) Line("Papyrus Tweaks' native speed-up at the callable test: FastMode off, tasklet marks left to it");
     // FastMode: PIN's own fast mode, every kRows row; off beside Papyrus Tweaks' (one fast mode at a time).
     // Marks only with the recorder (Capture) and the overlap check (InstallCheck) in place.
     // Marks also need the section flag (RoundsJob in the job slot, swapped at load).
@@ -1501,8 +1500,8 @@ void Install() {
                fast = recorder && InstallCheck();
     if (recorder && !fast) Capture(false);
     if (asked && !fast)
-        Line("FastMode: off, no VM update job, call or push hook, mark recorder or overlap check (02011A90, 0144EAF2, "
-             "00659699, 01446483 or 0144E988/0144E990 is not the game's, or no stub page)");
+        Line("FastMode: off, no VM update job, call or push hook, mark recorder or overlap check (one of them is not "
+             "the game's code, or no stub page)");
     const bool rollover = on("Rollover", 1);
     Line("FastMode=%d Rollover=%d", fast, rollover);
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(g_exe + reinterpret_cast<const IMAGE_DOS_HEADER*>(g_exe)->e_lfanew);
@@ -1518,10 +1517,8 @@ void Install() {
     const auto mark = [&](bool callable) {
         for (const Row& r : kRows) {
             g_setFn = 0;
-            char full[96];
-            _snprintf_s(full, sizeof full, _TRUNCATE, "%s.%s", r.script, r.name);
             bool held = false;  // queued on this game version
-            for (const char* q : g_ver->queued) held |= q && !strcmp(q, full);
+            for (const auto& q : g_ver->queued) held |= q[0] && !strcmp(q[0], r.script) && !strcmp(q[1], r.name);
             const bool on = held ? false : r.kind == kOther ? callable && r.post & oVanilla : callable || r.kind == kPureKind;
             reinterpret_cast<Mark>(vt[25])(g_vm, r.script, "", r.name, on);
             if (g_setFn && !Audited(g_setFn)) {  // queued, as the first pass set it
@@ -1638,12 +1635,12 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     uintptr_t prev = 0;
     g_job = reinterpret_cast<Job>(Addr(aVmJob));
     if (!Ini("FastMode", 1)) Line("FastMode=0: the VM update job, the native-call hook and the push hook stay the game's");
-    else if (*slot != Addr(aVmJob)) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
+    else if (*slot != Addr(aVmJob)) Line("the VM update job slot is not the game's: FastMode off");
     else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
-    if (Ini("FastMode", 1) && !(g_callHooked = HookNativeCall())) Line("0144EAF2 is not AttemptFunctionCall's native call: FastMode off");
+    if (Ini("FastMode", 1) && !(g_callHooked = HookNativeCall())) Line("AttemptFunctionCall's native call is not the game's: FastMode off");
     if (Ini("FastMode", 1) && g_callHooked) {
         g_pushHooked = CallSite(g_at[aPush], "\x48\x8B\x01\x48\x8B\xD6\xFF\x50\x08", 9, "\x48\x8B\xD6", 3, reinterpret_cast<void*>(&Push));
-        if (!g_pushHooked) Line("00659699 is not the game's task-queue push: FastMode off");
+        if (!g_pushHooked) Line("the task-queue push is not the game's: FastMode off");
     }
     return true;
 }
