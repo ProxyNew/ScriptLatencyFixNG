@@ -1,4 +1,4 @@
-// Papyrus Improvements NG 0.8.0: an SKSE plugin for Skyrim SE 1.6.1170 without CommonLib. When the data has loaded and
+// Papyrus Improvements NG 0.8.0: an SKSE plugin for Skyrim SE 1.6.640, 1.6.1170 and 1.7.104 without CommonLib. When the data has loaded and
 // the script VM exists it marks the natives of kRows callable from tasklets through the VM's slot 25, and with
 // Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message slice gets the time VM::Update's other shares
 // leave unused. Switches: PapyrusImprovementsNG.ini beside the DLL, optional (FastMode, Rollover, NoStackDumps,
@@ -137,6 +137,29 @@ constexpr uint32_t kAt1170[kAts] = {  // in At order
     0x68CE60, 0x319A460, 0x15EBB0, 0x31390E0, 0x6C8AF0, 0x23C2D0, 0x30FD7F8, 0x20F6320, 0x75C880, 0x380F00,
     0x75C970, 0x75C6A0, 0x2E1E30, 0x395280, 0x3D8E00, 0x20130B8, 0x144E988, 0x144E990, 0x1446480, 0x1AA0B48,
     0x2011A90, 0x1444210, 0x6D2CD0, 0x659699};
+constexpr uint32_t kAt640[kAts] = {  // 1.6.640: the version port (versions/PORT-1.6.640.md)
+    0x170EA0, 0x1626574, 0x1389830, 0x96A931, 0x1E88DC8, 0x1368BC0, 0xC3E930, 0xC3EBF0, 0x13B38C0, 0x2FEA128,
+    0x1F587D0, 0x2FD68A0, 0x1388D02, 0x1A0D70, 0x3FC5A0, 0x1F58128, 0x2FD56D0, 0x2FD5960, 0x6780E0, 0x195E20,
+    0x633070, 0x2FD4A50, 0x1202D0, 0x2F9B000, 0x66ECF0, 0x1FC9F0, 0x2F5F608, 0x1F58138, 0x702960, 0x3413C0,
+    0x702A50, 0x702780, 0x2A21A0, 0x355720, 0x3992A0, 0x1E82AE8, 0x1388B98, 0x1388BA0, 0x1380690, 0x1951218,
+    0x1E81550, 0x137E420, 0x678ED0, 0x5FF8A9};
+constexpr uint32_t kAt1104[kAts] = {  // 1.7.104 (versions/PORT-1.7.104.md)
+    0x1B4D80, 0x1B5BDE4, 0x14BB630, 0x9E0D11, 0x20BCA10, 0x149AB10, 0xCE3250, 0xCE3510, 0x14E56E0, 0x3258EE8,
+    0x219E570, 0x3245560, 0x14BAB02, 0x1E5860, 0x443320, 0x219DEC8, 0x3244390, 0x3244620, 0x6E49E0, 0x1DA8F0,
+    0x69F990, 0x3243710, 0x164140, 0x31E0D80, 0x6DB5E0, 0x241AA0, 0x31A5478, 0x219DED8, 0x76F510, 0x387FB0,
+    0x76F600, 0x76F330, 0x2E83A0, 0x39C340, 0x3DFEC0, 0x20B64A0, 0x14BA998, 0x14BA9A0, 0x14B2490, 0x1B299E8,
+    0x20B4E70, 0x14B0220, 0x6E57D0, 0x66C089};
+// The runtimes PIN supports (SKSE's runtimeVersion), each with its addresses, the PlayerCharacter teleport-request
+// byte (pTeleport) and the natives that stay queued on it (versions/port-<v>.tsv: QUEUE rows that exist there).
+struct Version { uint32_t runtime; const char* name; const uint32_t* at; uint16_t teleport; const char* queued[3]; };
+constexpr uint32_t Runtime(uint32_t major, uint32_t minor, uint32_t build) { return major << 24 | minor << 16 | build << 4; }
+constexpr Version kVersions[] = {
+    {Runtime(1, 6, 1170), "1.6.1170", kAt1170, 0x68A, {}},
+    {Runtime(1, 6, 640), "1.6.640", kAt640, 0x68A, {}},
+    // SKSE's 1.7.104 build of Form.GetWeight and SetWeight was not read.
+    {Runtime(1, 7, 104), "1.7.104", kAt1104, 0x692, {"Form.GetWeight", "Form.SetWeight"}},
+};
+const Version* g_ver = &kVersions[0];
 const uint32_t* g_at = kAt1170;
 uintptr_t Addr(At a) { return g_exe + g_at[a]; }
 
@@ -1359,7 +1382,7 @@ bool PendOk(uint16_t p, uintptr_t rbp) {
     if ((p & pKill && type(10)) || (p & pSpell && (type(0x5D) || type(0x5E))) || (p & pPerk && (type(0x58) || type(0x5F))) ||
         (p & pCombat && type(0x2A)) || (p & pKnock && type(0x0C)) || (p & pWeather && type(0x40)) ||
         (p & pModel && type(0x55)) || (p & pEffect && type(0x4E)) || (p & pQuest && g_postUntil[0] >= e) || (p & pFunctor && g_postUntil[1] >= e) ||
-        (p & pTeleport && (!g_player || Read<uint8_t>(g_player + 0x68A))))  // the request's pending byte (00731331; 007304F0 tests it)
+        (p & pTeleport && (!g_player || Read<uint8_t>(g_player + g_ver->teleport))))  // the request's pending byte (00731331; 007304F0 tests it)
         return false;
     if ((p & pSelf && Pending(ObjectForm(Read<uintptr_t>(rbp - 0xC0)))) || (p & pPlayer && (!g_player || Pending(g_player))))
         return false;
@@ -1435,23 +1458,23 @@ bool Audited(uintptr_t fn) {
 // on: the stub in place (false when 01446483 is not the game's call or no stub page); else the game's bytes back. The
 // 6-byte call spans two qwords; only Install's thread runs 01446280 while the stub is in, so two stores serve.
 bool Capture(bool on) {
-    static const uint8_t game[16] = {0x07, 0x00, 0x00, 0xFF, 0x90, 0xA0, 0x00, 0x00,   // 01446480: ..., call [rax+0xA0]
-                                     0x00, 0xEB, 0x5E, 0x48, 0x8B, 0x05, 0x16, 0x3C};  // 01446488: ..., jmp, mov rax,[rip+]
-    if (!on) return Store8(g_at[aMarkCall], game), Store8((g_at[aMarkCall] + 8), game + 8), true;
+    static uint8_t game[16];  // the two qwords as found (their outer bytes differ by version), put back when done
+    if (!on) return Store8(g_at[aMarkCall], game), Store8(g_at[aMarkCall] + 8, game + 8), true;
     uint8_t* s = nullptr;
-    if (memcmp(reinterpret_cast<void*>(Addr(aMarkCall)), game, 16) || !(s = Stub())) return false;
+    memcpy(game, reinterpret_cast<void*>(Addr(aMarkCall)), 16);
+    if (memcmp(game + 3, "\xFF\x90\xA0\x00\x00\x00", 6) || !(s = Stub())) return false;  // call [rax+0xA0]
     const uintptr_t at = reinterpret_cast<uintptr_t>(&g_setFn);
     memcpy(s, "\x49\xBB", 2);  // mov r11,&g_setFn (r11 is free at a call)
     memcpy(s + 2, &at, 8);
     memcpy(s + 10, "\x49\x89\x0B\xFF\xA0\xA0\x00\x00\x00", 9);  // mov [r11],rcx; jmp [rax+0xA0]
     uint8_t p[16];
     memcpy(p, game, 16);
-    const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(s) - static_cast<intptr_t>((Addr(aMarkCall) + 8)));
+    const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(s) - static_cast<intptr_t>(Addr(aMarkCall) + 8));
     p[3] = 0xE8;  // call stub; the callee returns to the nop at 01446488
     memcpy(p + 4, &r, 4);
     p[8] = 0x90;
     Store8(g_at[aMarkCall], p);
-    Store8((g_at[aMarkCall] + 8), p + 8);
+    Store8(g_at[aMarkCall] + 8, p + 8);
     return true;
 }
 
@@ -1461,7 +1484,7 @@ void Install() {
     g_installed = true;
     uintptr_t* vt = reinterpret_cast<uintptr_t*>(Addr(aVmVtable));  // VM vtable, ID 252631
     if (Read<uintptr_t>(g_vm) != reinterpret_cast<uintptr_t>(vt)) {
-        Line("the script VM's vtable is not exe+1AA0B48: nothing installed");
+        Line("the script VM's vtable is not the game's: nothing installed");
         return;
     }
     const auto on = [](const char* k, int d) { return Ini(k, d) != 0; };
@@ -1495,7 +1518,11 @@ void Install() {
     const auto mark = [&](bool callable) {
         for (const Row& r : kRows) {
             g_setFn = 0;
-            const bool on = r.kind == kOther ? callable && r.post & oVanilla : callable || r.kind == kPureKind;
+            char full[96];
+            _snprintf_s(full, sizeof full, _TRUNCATE, "%s.%s", r.script, r.name);
+            bool held = false;  // queued on this game version
+            for (const char* q : g_ver->queued) held |= q && !strcmp(q, full);
+            const bool on = held ? false : r.kind == kOther ? callable && r.post & oVanilla : callable || r.kind == kPureKind;
             reinterpret_cast<Mark>(vt[25])(g_vm, r.script, "", r.name, on);
             if (g_setFn && !Audited(g_setFn)) {  // queued, as the first pass set it
                 if (on) reinterpret_cast<Mark>(vt[25])(g_vm, r.script, "", r.name, false),
@@ -1504,7 +1531,7 @@ void Install() {
             }
             if (!callable && !g_setFn) Line("mark: %s.%s not found", r.script, r.name);
             if (callable) g_marks += on && r.kind != kPureKind;
-            if (callable || !g_setFn || (r.kind == kOther && !r.post)) continue;
+            if (callable || !g_setFn || held || (r.kind == kOther && !r.post)) continue;
             AddKind({g_setFn, r.kind, r.guard, r.test, static_cast<uint8_t>(r.post & ~oVanilla), r.pend});
         }
     };
@@ -1550,7 +1577,7 @@ struct VersionData {
     uint32_t versionIndependenceEx, versionIndependence, compatibleVersions[16], seVersionRequired;
 };
 __declspec(dllexport) VersionData SKSEPlugin_Version = {
-    1, 8u << 16, "PapyrusImprovementsNG", "", "", 1, 0, {(1u << 24) | (6u << 16) | (1170u << 4)}, 0};
+    1, 8u << 16, "PapyrusImprovementsNG", "", "", 1, 0, {Runtime(1, 6, 1170), Runtime(1, 6, 640), Runtime(1, 7, 104)}, 0};
 
 struct SKSEInterface {
     uint32_t skseVersion, runtimeVersion, editorVersion, isEditor;
@@ -1589,11 +1616,16 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     if (g_log == INVALID_HANDLE_VALUE)
         g_log = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
-    if (skse->runtimeVersion != SKSEPlugin_Version.compatibleVersions[0]) {
-        Line("Papyrus Improvements NG 0.8.0: runtime %08X is not 1.6.1170, nothing installed", skse->runtimeVersion);
+    g_ver = nullptr;
+    for (const Version& v : kVersions)
+        if (v.runtime == skse->runtimeVersion) g_ver = &v;
+    if (!g_ver) {
+        Line("Papyrus Improvements NG 0.8.0: runtime %08X is not 1.6.640, 1.6.1170 or 1.7.104, nothing installed",
+             skse->runtimeVersion);
         return false;
     }
-    Line("Papyrus Improvements NG 0.8.0 for Skyrim SE 1.6.1170");
+    g_at = g_ver->at;
+    Line("Papyrus Improvements NG 0.8.0 for Skyrim SE %s", g_ver->name);
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {

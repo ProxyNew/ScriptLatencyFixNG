@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skyrim 1.6.640 and 1.7.104 are supported beside 1.6.1170: one address table per version, the player's
+  teleport-request byte per version, and the mark recorder compares only the call it replaces.
 - 0.8.0. Every native function the game's scripts call was decided: 250 run at once behind their own checks (argument
   tests, work the game still has queued, mods listening to the event they send, the plugin's lock or the game's),
   the rest as before. A second review of every decision tightened many rows. New log count `pended=`: calls that

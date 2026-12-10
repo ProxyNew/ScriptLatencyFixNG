@@ -43,7 +43,9 @@ Every patch is written while the plugin loads or the data loads, before any game
 
 ## Requirements
 
-- Skyrim Special Edition 1.6.1170 (Steam). On any other version it writes one log line and installs nothing.
+- Skyrim Special Edition 1.6.640, 1.6.1170 or 1.7.104. On any other version it writes one log line and installs
+  nothing. Each function was checked against each version's own code; on 1.7.104, SKSE's Form.GetWeight and
+  SetWeight stay on the game's route.
 - SKSE for that version. No Address Library or CommonLib needed.
 
 ## Install
@@ -69,7 +71,8 @@ log (beside the DLL when that folder is missing): what was installed, then one c
 ## Known limits
 
 - Rollover was measured against the unmodded game, not beside Papyrus Tweaks NG's fast mode.
-- Only 1.6.1170 is supported.
+- 1.6.640 and 1.7.104 are checked against their game code, not in a running game. Skyrim 1.5.97 and VR are not
+  supported yet.
 - Quest stage and running checks may see another script's SetStage, Start or Stop one frame later; a script always sees its own.
 - A game function another plugin has already hooked is skipped, with a log line. No known mod hooks the ones used here.
 - Overlap check (with FastMode): every native PIN marks rests on the game's script update never running beside a
