@@ -1282,12 +1282,6 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     // unique ID, +0xD10, +0x630), Inventory 0023C2D0, SoulsTrapped 006C8AF0; each a magic static built at startup.
     const auto holder = [](uint32_t at) { return reinterpret_cast<uintptr_t (*)()>(g_exe + 0x1D5230)() + at; };
     const auto source = [](uint32_t rva) { return reinterpret_cast<uintptr_t (*)()>(g_exe + rva)(); };
-    const auto equipSinks = [&] { return Foreign(holder(0x478)) || Foreign(holder(0x318)) || Foreign(source(0x23C2D0)); };
-    const auto slot = [](uintptr_t form) -> uintptr_t {  // GetEquipType 001D1C50, then GetEquipSlot (vt+0x20, 00141170)
-        const uintptr_t et = form ? reinterpret_cast<uintptr_t (*)(uintptr_t)>(g_exe + 0x1D1C50)(form) : 0;
-        return et ? reinterpret_cast<uintptr_t (*)(uintptr_t)>(Read<uintptr_t>(Read<uintptr_t>(et) + 0x20))(et) : 0;
-    };
-    const auto handSlot = [](uintptr_t s) { return reinterpret_cast<bool (*)(uintptr_t)>(g_exe + 0x3889B0)(s); };
     // BGSEntryPoint 0068CE60: does the actor have a perk entry of this kind (reads; TESTS-2.md)
     const auto perks = [](uintptr_t a, uint8_t e) { return reinterpret_cast<bool (*)(uintptr_t, uint8_t)>(g_exe + 0x68CE60)(a, e); };
     const uintptr_t pc = g_player;
@@ -1337,33 +1331,10 @@ bool TestOk(uint8_t t, uintptr_t rbp) {
     }
     case tQuestClean:  // running, not stopping (flags +0xDC bits 0 and 7, 00A49A70), no promote task +0x248
         return type(self) == 0x4D && (Read<uint16_t>(self + 0xDC) & 0x81) == 1 && !Read<uintptr_t>(self + 0x248);
-    // EquipItem, UnequipItem: an NPC, task-queue mode, no foreign sink, an item with no equip slot (EquipObject 006CBE30
-    // and UnequipObject 006CC810 run the hand and graph work only for a slot)
-    case tEquip: return npc && arg0() && !slot(arg0()) && queues() && !equipSinks();
-    case tShoutEquip:  // the shout's slot no hand slot; the player not attacking (006CC843: +0xC8 below 0x10000000)
-        return actor && type(arg0()) == 0x77 && !handSlot(slot(arg0())) &&
-               (npc || Read<uint32_t>(self + 0xC8) < 0x10000000) && !Foreign(holder(0x478));
-    case tShoutUnequip: return actor && type(arg0()) == 0x77 && !handSlot(slot(arg0())) && !Foreign(holder(0x478));
-    case tShoutRemove: return npc && !Foreign(holder(0x478));
     case tHasSpell: {  // the player, or an NPC whose base has no leveled spells (no spell-cache build, 006EAF20)
         if (!npc) return actor;
         const uintptr_t base = Read<uintptr_t>(self + 0x40), sd = type(base) == 0x2B ? Read<uintptr_t>(base + 0xA8) : 0;
         return type(base) == 0x2B && (!sd || !Read<uint32_t>(sd + 0x1C));
-    }
-    case tActorOutfit: {  // both outfits hold only ARMO with no equip slot; the actor's cell not loaded (AddWornOutfit
-                          // 002E1B00's attached-cell tail stays on the main thread)
-        const uintptr_t base = npc ? Read<uintptr_t>(self + 0x40) : 0, cell = Read<uintptr_t>(self + 0x60);
-        if (type(base) != 0x2B || n != 2 || Read<uintptr_t>(args + 0x10) != 5 || !cell || Read<uintptr_t>(cell + 0x130))
-            return false;
-        const auto bare = [&](uintptr_t o) {  // BGSOutfit 0x7C: entries at +0x20, count +0x30
-            if (type(o) != 0x7C) return false;
-            const uintptr_t d = Read<uintptr_t>(o + 0x20);
-            for (uint32_t i = 0, c = d ? Read<uint32_t>(o + 0x30) : 0; i < c; ++i)
-                if (type(Read<uintptr_t>(d + i * 8)) != 0x1A || slot(Read<uintptr_t>(d + i * 8))) return false;
-            return true;
-        };
-        const uintptr_t cur = Read<uintptr_t>(base + (Read<uint64_t>(args + 0x18) ? 0x220 : 0x218));
-        return bare(arg0()) && bare(cur) && queues() && !equipSinks();
     }
     case tTrapSoul:
         return actor && type(arg0()) == 0x3E && !Foreign(source(0x6C8AF0)) && !Foreign(holder(0x318)) &&
