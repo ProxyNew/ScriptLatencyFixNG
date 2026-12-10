@@ -1,8 +1,8 @@
-// Whirlwind Scripts - Script Lag Improvements 0.8.0: an SKSE plugin for Skyrim SE 1.5.97, 1.6.640, 1.6.1170 and
-// 1.7.104 and Skyrim VR 1.4.15, without CommonLib. FastMode lets audited native functions run at once on the
-// script's thread instead of waiting a frame for the main thread, Rollover gives the script engine's message queue
-// the frame time its other shares leave unused, NoStackDumps stops the engine's stack dumps under load and
-// ErrorSkipFormat skips building error texts nothing reads. Switches: WhirlwindScripts.ini beside the DLL, optional.
+// Script Latency Fix NG 0.8.0: an SKSE plugin for Skyrim SE 1.5.97, 1.6.640, 1.6.1170 and 1.7.104 and Skyrim VR
+// 1.4.15, without CommonLib. FastMode lets audited native functions run at once on the script's thread instead of
+// waiting a frame for the main thread, Rollover gives the script engine's message queue the frame time its other
+// shares leave unused, NoStackDumps stops the engine's stack dumps under load and ErrorSkipFormat skips building
+// error texts nothing reads. Switches: ScriptLatencyFixNG.ini beside the DLL, optional.
 // This file: the SKSE entry points, the log, the ini, the counts line and Install.
 #include "Common.h"
 #include <shlobj.h>
@@ -37,8 +37,8 @@ void Line(const char* fmt, ...) {
 
 UINT Ini(const char* key, int def) {
     char ini[MAX_PATH];
-    snprintf(ini, sizeof ini, "%sWhirlwindScripts.ini", g_dir);
-    return GetPrivateProfileIntA("WhirlwindScripts", key, def, ini);
+    snprintf(ini, sizeof ini, "%sScriptLatencyFixNG.ini", g_dir);
+    return GetPrivateProfileIntA("ScriptLatencyFixNG", key, def, ini);
 }
 
 namespace {
@@ -102,7 +102,7 @@ struct VersionData {
     uint32_t versionIndependenceEx, versionIndependence, compatibleVersions[16], seVersionRequired;
 };
 __declspec(dllexport) VersionData SKSEPlugin_Version = {
-    1, 8u << 16, "WhirlwindScripts", "", "", 1, 0, {Runtime(1, 6, 1170), Runtime(1, 6, 640), Runtime(1, 7, 104)}, 0};
+    1, 8u << 16, "ScriptLatencyFixNG", "", "", 1, 0, {Runtime(1, 6, 1170), Runtime(1, 6, 640), Runtime(1, 7, 104)}, 0};
 
 struct SKSEInterface {
     uint32_t skseVersion, runtimeVersion, editorVersion, isEditor;
@@ -115,7 +115,7 @@ struct MessagingInterface { uint32_t version; bool (*RegisterListener)(uint32_t,
 
 // SKSE64 for 1.5.97 and SKSEVR ask this before Load; SKSE for 1.6 and later reads SKSEPlugin_Version instead.
 __declspec(dllexport) bool SKSEPlugin_Query(const SKSEInterface* skse, PluginInfo* info) {
-    info->infoVersion = 1, info->name = "WhirlwindScripts", info->version = SKSEPlugin_Version.pluginVersion;
+    info->infoVersion = 1, info->name = "ScriptLatencyFixNG", info->version = SKSEPlugin_Version.pluginVersion;
     return !skse->isEditor;
 }
 
@@ -137,7 +137,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         const bool vr = GetModuleFileNameW(nullptr, exe, MAX_PATH) && wcsstr(exe, L"SkyrimVR.exe");
         const bool gog = GetFileAttributesW(L"steam_api64.dll") == INVALID_FILE_ATTRIBUTES;
         const wchar_t* game = vr ? L"Skyrim VR" : gog ? L"Skyrim Special Edition GOG" : L"Skyrim Special Edition";
-        if (_snwprintf_s(log, _TRUNCATE, L"%s\\My Games\\%s\\SKSE\\WhirlwindScripts.log", docs, game) > 0)
+        if (_snwprintf_s(log, _TRUNCATE, L"%s\\My Games\\%s\\SKSE\\ScriptLatencyFixNG.log", docs, game) > 0)
             g_log = CreateFileW(log, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     }
     CoTaskMemFree(docs);
@@ -145,11 +145,11 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         g_log = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     if (!(g_ver = FindVersion(skse->runtimeVersion))) {
-        Line("Whirlwind Scripts - Script Lag Improvements 0.8.0: runtime %08X is not 1.5.97, 1.6.640, 1.6.1170, 1.7.104 or "
+        Line("Script Latency Fix NG 0.8.0: runtime %08X is not 1.5.97, 1.6.640, 1.6.1170, 1.7.104 or "
              "VR 1.4.15, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Whirlwind Scripts - Script Lag Improvements 0.8.0 for Skyrim %s", g_ver->name);
+    Line("Script Latency Fix NG 0.8.0 for Skyrim %s", g_ver->name);
     auto* papyrus = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* messaging = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!papyrus || !messaging || !papyrus->Register(&OnVm) || !messaging->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {

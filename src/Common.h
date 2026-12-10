@@ -1,4 +1,4 @@
-// What every part of Whirlwind Scripts shares: the log, the ini, the game version with its addresses and offsets,
+// What every part of Script Latency Fix NG shares: the log, the ini, the game version with its addresses and offsets,
 // memory reads and game calls, the game's spin lock, patching, the natives table's columns and the counts line.
 // Addresses in comments are 1.6.1170's.
 #pragma once
@@ -10,7 +10,7 @@
 namespace ws {
 
 void Line(const char* fmt, ...);     // one log line
-UINT Ini(const char* key, int def);  // a switch from WhirlwindScripts.ini beside the DLL, def when it is missing
+UINT Ini(const char* key, int def);  // a switch from ScriptLatencyFixNG.ini beside the DLL, def when it is missing
 
 // --- the game version (Versions.cpp) ---------------------------------------------------------------------------
 // What the plugin reads, calls or patches. Not plain from the name: aRollFloor the message slice's floor (float),

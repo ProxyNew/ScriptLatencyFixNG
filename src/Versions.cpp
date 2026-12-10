@@ -1,4 +1,4 @@
-// The game versions Whirlwind Scripts supports: per version the addresses (in At order), the bytes of the overload
+// The game versions Script Latency Fix NG supports: per version the addresses (in At order), the bytes of the overload
 // check NoStackDumps clears (registers and the VM offset differ), the object offsets and the natives that stay queued.
 #include "Common.h"
 

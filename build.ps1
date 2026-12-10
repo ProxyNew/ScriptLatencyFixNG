@@ -1,4 +1,4 @@
-# Builds build\WhirlwindScripts.dll (no CommonLib) with Visual Studio 2022's x64 compiler.
+# Builds build\ScriptLatencyFixNG.dll (no CommonLib) with Visual Studio 2022's x64 compiler.
 $ErrorActionPreference = 'Stop'
 $build = Join-Path $PSScriptRoot 'build'
 New-Item -ItemType Directory -Force -Path $build | Out-Null
@@ -19,6 +19,6 @@ $rows = Import-Csv (Join-Path $PSScriptRoot 'natives.tsv') -Delimiter "`t" | For
 $sources = (Get-ChildItem (Join-Path $PSScriptRoot 'src') -Filter *.cpp).FullName
 Push-Location $build
 try {
-    & cl /nologo /O2 /MT /W3 /std:c++17 /EHsc /LD /I. $sources /Fe:WhirlwindScripts.dll /link /PDBALTPATH:%_PDB% | Out-Host
+    & cl /nologo /O2 /MT /W3 /std:c++17 /EHsc /LD /I. $sources /Fe:ScriptLatencyFixNG.dll /link /PDBALTPATH:%_PDB% | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "cl failed ($LASTEXITCODE)" }
 } finally { Pop-Location }
