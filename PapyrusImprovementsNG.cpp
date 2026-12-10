@@ -653,6 +653,8 @@ void InstallOffThreadLog(uint32_t kb) {
     const HANDLE t = g_ring ? CreateThread(nullptr, 0, &LogLoop, nullptr, 0, nullptr) : nullptr;  // idle until queued
     if (!t) return void(Line("OffThreadLog: no memory or thread for LogQueueKB=%u, left", kb));
     char why[48] = "";
+    // An entry hook: PostErrorImpl 009A43D0 has no direct caller and is reached through two pointers (the logger's
+    // vtable 035F11D0 and the global 02019438); one 5-byte E9 others chain through covers both.
     if (!Detour(0x9A43D0, "\x40\x57\x48\x83\xEC\x40", 6, reinterpret_cast<void*>(&Enqueue), reinterpret_cast<void**>(&g_write), why))
         Line("OffThreadLog: skipped, PostErrorImpl 009A43D0 starts%s", why);
     else Line("OffThreadLog: installed (PostErrorImpl 009A43D0 hooked, LogQueueKB=%u)", kb);
@@ -697,6 +699,9 @@ void Dump(uintptr_t self) {
     reinterpret_cast<PostFn>(g_exe + 0x142DD80)(Read<uintptr_t>(self + 0x60), b, 0);  // the logger the dump writes to
 }
 
+// Entry hooks (5-byte E9, others chain): 0144CF90 is reached only through the VM's vtable at +0x20 (vfunc_1, no
+// direct caller), so its entry serves exactly the slot's callers; 01434160 (four calls in the dump, one in 01457060)
+// and 01433C60 (one call, in the dump) are not widely called, and one entry hook each replaces five call-site patches.
 // Prologues: 0144CF90 40 55 53 56 57 (push rbp/rbx/rsi/rdi), 01434160 48 8B C4 55 57 (mov rax,rsp moves whole, as for
 // the formatter), 01433C60 48 89 54 24 10 (mov [rsp+10],rdx). A per-stack hook that fails leaves that kind uncapped.
 void InstallDumpCap(uint32_t cap) {
@@ -1597,7 +1602,7 @@ void Install() {
     InstallErrorLevers(on("ErrorSkipFormat", 1), Ini("ErrorRepeatCap", 10));
     if (on("OffThreadLog", 1)) InstallOffThreadLog(Ini("LogQueueKB", 2048));
     else Line("OffThreadLog=0: left");
-    if (!noDumps) InstallDumpCap(Ini("DumpStackCap", 500));
+    if (const UINT cap = Ini("DumpStackCap", 500); !noDumps && cap) InstallDumpCap(cap);  // 0: the game's own dump
     using Mark = void (*)(uintptr_t, const char*, const char*, const char*, bool);  // 01446280, ID 104790
     const UINT ab = Ini("WritersAB", 0);
     // Two passes: the first records each row's function and kind with the row marked false (queued, the safe state;
