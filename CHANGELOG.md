@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1 (10 Dec 2026)
+
+- Skyrim VR: installs under SKSEVR again. SKSEVR reports the one VR build as 1.4.15.1, which 1.0.0 refused ("runtime
+  010400F1 is not ... VR 1.4.15, nothing installed"); the runtime's fourth number is now ignored.
+
 ## 1.0.0 (10 Dec 2026)
 
 - First public release. The archive carries ScriptLatencyFixNG.ini with every switch and a line on each.
