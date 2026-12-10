@@ -1,10 +1,10 @@
-// Papyrus Tasklets - Script Lag Improvements 0.8.0: an SKSE plugin for Skyrim SE 1.6.640, 1.6.1170 and 1.7.104
+// Whirlwind Scripts - Script Lag Improvements 0.8.0: an SKSE plugin for Skyrim SE 1.6.640, 1.6.1170 and 1.7.104
 // without CommonLib. When the data has loaded and the script VM exists it marks the natives of kRows callable from
 // tasklets through the VM's slot 25, and with Rollover=1 swaps the VM vtable's slot 4 (VM::Update) so the message
-// slice gets the time VM::Update's other shares leave unused. Switches: PapyrusTasklets.ini beside the DLL, optional
+// slice gets the time VM::Update's other shares leave unused. Switches: WhirlwindScripts.ini beside the DLL, optional
 // (FastMode, Rollover, NoStackDumps, ErrorSkipFormat; FastMode needs the overlap check, the native-call and push
 // hooks and the VM update job swap). PIN's marks are honoured only in the VM update job's tasklet pass and only
-// while the calling stack has no write pending (the order ledger). Log: PapyrusTasklets.log in Documents\My
+// while the calling stack has no write pending (the order ledger). Log: WhirlwindScripts.log in Documents\My
 // Games\<game>\SKSE. Beside Papyrus Tweaks' native speed-up (its jmp at 0144E98D) FastMode is off.
 #define NOMINMAX
 #include <windows.h>
@@ -58,11 +58,11 @@ void Line(const char* fmt, ...) {
 
 template <class T> T Read(uintptr_t p) { return *reinterpret_cast<volatile T*>(p); }
 
-// A switch from PapyrusTasklets.ini beside the DLL, d when it is missing.
+// A switch from WhirlwindScripts.ini beside the DLL, d when it is missing.
 UINT Ini(const char* k, int d) {
     char ini[MAX_PATH];
-    snprintf(ini, sizeof ini, "%sPapyrusTasklets.ini", g_dir);
-    return GetPrivateProfileIntA("PapyrusTasklets", k, d, ini);
+    snprintf(ini, sizeof ini, "%sWhirlwindScripts.ini", g_dir);
+    return GetPrivateProfileIntA("WhirlwindScripts", k, d, ini);
 }
 
 // Once a minute: the rollover's extra slices, the extra rounds, the error levers', the log queue's and the stack
@@ -1574,7 +1574,7 @@ struct VersionData {
     uint32_t versionIndependenceEx, versionIndependence, compatibleVersions[16], seVersionRequired;
 };
 __declspec(dllexport) VersionData SKSEPlugin_Version = {
-    1, 8u << 16, "PapyrusTasklets", "", "", 1, 0, {Runtime(1, 6, 1170), Runtime(1, 6, 640), Runtime(1, 7, 104)}, 0};
+    1, 8u << 16, "WhirlwindScripts", "", "", 1, 0, {Runtime(1, 6, 1170), Runtime(1, 6, 640), Runtime(1, 7, 104)}, 0};
 
 struct SKSEInterface {
     uint32_t skseVersion, runtimeVersion, editorVersion, isEditor;
@@ -1606,7 +1606,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         const wchar_t* game = vr ? L"Skyrim VR"
                             : GetFileAttributesW(L"steam_api64.dll") == INVALID_FILE_ATTRIBUTES ? L"Skyrim Special Edition GOG"
                                                                                                  : L"Skyrim Special Edition";
-        if (_snwprintf_s(log, _TRUNCATE, L"%s\\My Games\\%s\\SKSE\\PapyrusTasklets.log", docs, game) > 0)
+        if (_snwprintf_s(log, _TRUNCATE, L"%s\\My Games\\%s\\SKSE\\WhirlwindScripts.log", docs, game) > 0)
             g_log = CreateFileW(log, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     }
     CoTaskMemFree(docs);
@@ -1617,12 +1617,12 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     for (const Version& v : kVersions)
         if (v.runtime == skse->runtimeVersion) g_ver = &v;
     if (!g_ver) {
-        Line("Papyrus Tasklets - Script Lag Improvements 0.8.0: runtime %08X is not 1.6.640, 1.6.1170 or 1.7.104, "
+        Line("Whirlwind Scripts - Script Lag Improvements 0.8.0: runtime %08X is not 1.6.640, 1.6.1170 or 1.7.104, "
              "nothing installed", skse->runtimeVersion);
         return false;
     }
     g_at = g_ver->at;
-    Line("Papyrus Tasklets - Script Lag Improvements 0.8.0 for Skyrim SE %s", g_ver->name);
+    Line("Whirlwind Scripts - Script Lag Improvements 0.8.0 for Skyrim SE %s", g_ver->name);
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));
     if (!pap || !msg || !pap->Register(&OnVm) || !msg->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {

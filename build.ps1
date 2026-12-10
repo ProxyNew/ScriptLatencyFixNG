@@ -1,4 +1,4 @@
-# Builds mods\PapyrusTasklets\build\PapyrusTasklets.dll (no CommonLib) with Visual Studio 2022's x64 compiler.
+# Builds mods\WhirlwindScripts\build\WhirlwindScripts.dll (no CommonLib) with Visual Studio 2022's x64 compiler.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $build = Join-Path $root 'build'
@@ -13,6 +13,6 @@ if (-not $env:VSINSTALLDIR) {
 }
 Push-Location $build
 try {
-    & cl /nologo /O2 /MT /W3 /std:c++17 /EHsc /LD (Join-Path $root 'PapyrusTasklets.cpp') /Fe:PapyrusTasklets.dll /link /PDBALTPATH:%_PDB% | Out-Host
+    & cl /nologo /O2 /MT /W3 /std:c++17 /EHsc /LD (Join-Path $root 'WhirlwindScripts.cpp') /Fe:WhirlwindScripts.dll /link /PDBALTPATH:%_PDB% | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "cl failed ($LASTEXITCODE)" }
 } finally { Pop-Location }

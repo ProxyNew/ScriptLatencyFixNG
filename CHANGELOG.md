@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Renamed from Papyrus Improvements NG: the DLL, ini and log are now PapyrusTasklets.dll, PapyrusTasklets.ini and
-  PapyrusTasklets.log.
+- Renamed from Papyrus Improvements NG: the DLL, ini and log are now WhirlwindScripts.dll, WhirlwindScripts.ini and
+  WhirlwindScripts.log.
 - Skyrim 1.6.640 and 1.7.104 are supported beside 1.6.1170: one address table per version, the player's
   teleport-request byte per version, and the mark recorder compares only the call it replaces.
 - 0.8.0. Every native function the game's scripts call was decided: 250 run at once behind their own checks (argument
@@ -111,8 +111,8 @@ OffThreadLog on with LogQueueKB 2048, DumpStackCap 500.
 
 ## 0.4.0
 
-- Renamed from LeanScripts: the plugin is PapyrusTasklets.dll, its settings PapyrusTasklets.ini (section
-  [PapyrusTasklets]) and its log PapyrusTasklets.log. Rename your old ini section and file to keep your settings.
+- Renamed from LeanScripts: the plugin is WhirlwindScripts.dll, its settings WhirlwindScripts.ini (section
+  [WhirlwindScripts]) and its log WhirlwindScripts.log. Rename your old ini section and file to keep your settings.
 - New ErrorSkipFormat: a script error's text and stack trace are not built when Papyrus logging is off and nothing listens.
 - New ErrorRepeatCap (default 10 a second): an error site that repeats more often is counted but not logged; 0 turns it off.
 - The game's code is patched with a single write, so no thread can run a half-written patch.
