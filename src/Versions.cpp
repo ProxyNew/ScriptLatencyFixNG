@@ -58,9 +58,11 @@ constexpr Version kVersions[] = {
 };
 }  // namespace
 
+// The fourth number is ignored: SKSEVR 2.0.12 reports the one VR build as 1.4.15.1 (010400F1, a user's log, 10 Dec).
+// Every site is byte-checked before it is patched.
 const Version* FindVersion(uint32_t runtime) {
     for (const Version& v : kVersions)
-        if (v.runtime == runtime) return &v;
+        if (v.runtime == (runtime & ~0xFu)) return &v;
     return nullptr;
 }
 
