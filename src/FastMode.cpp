@@ -251,12 +251,23 @@ void RecordMark(uintptr_t fn, bool callable) {
     g_lastMarked = fn;
     Call<void>(Virtual(fn, 0xA0), fn, callable);
 }
-// The IFunction's code is the game's or SKSE's: the code the audit read.
+// The code the audit read: the IFunction (its vtable) and the native's own body (the callback at +0x50) are the game's
+// or SKSE's. A body that starts with a jump is followed once: the game's tail calls (ShowRaceMenu and five other menu
+// natives) land in the game, a mod's in-place rewrite (Improved Camera's ForceFirstPerson/ForceThirdPerson, Skyrim
+// Souls RE's IsInMenuMode, 10 Dec) lands in its trampoline or DLL.
 bool Audited(uintptr_t fn) {
-    HMODULE module = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(Read<uintptr_t>(fn)), &module);
-    return module && (reinterpret_cast<uintptr_t>(module) == g_exe || module == g_skseModule);
+    const auto ours = [](uintptr_t at) {
+        HMODULE module = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(at), &module);
+        return module && (reinterpret_cast<uintptr_t>(module) == g_exe || module == g_skseModule);
+    };
+    const uintptr_t body = Read<uintptr_t>(fn + 0x50);
+    if (!ours(Read<uintptr_t>(fn)) || !ours(body)) return false;
+    const uint8_t first = Read<uint8_t>(body);
+    if (first == 0xE9) return ours(body + 5 + Read<int32_t>(body + 1));
+    if (first == 0xFF && Read<uint8_t>(body + 1) == 0x25) return ours(Read<uintptr_t>(body + 6 + Read<int32_t>(body + 2)));
+    return first != 0xCC;
 }
 // Papyrus Tweaks' bSpeedUpNativeCalls jumps from just before the callable test's call to its own check, which lets
 // any callable native past its own exclusions: beside it a mark would be a no-op or override them. It hooks at
@@ -323,7 +334,14 @@ void FastModeInstall() {
             if (fn && !Audited(fn)) {  // another plugin's replacement: queued, as the first pass set it
                 if (on) {
                     setCallable(row, false);
-                    Line("mark: %s.%s is another plugin's code: it queues", row.script, row.name);
+                    const uintptr_t body = Read<uintptr_t>(fn + 0x50);
+                    HMODULE module = nullptr;
+                    char path[MAX_PATH] = "?";
+                    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                           reinterpret_cast<LPCSTR>(body), &module)) GetModuleFileNameA(module, path, MAX_PATH);
+                    const char* file = strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path;
+                    Line("mark: %s.%s is replaced or rewritten by another plugin (its code in %s starts %02X): it queues",
+                         row.script, row.name, file, module ? Read<uint8_t>(body) : 0);
                     ++foreign;
                 }
             } else if (callable) markedCount += on && row.kind != kPureKind;
@@ -336,7 +354,7 @@ void FastModeInstall() {
     pass(true);
     Write(Addr(aMarkCall), kMarkCall, 6);  // restores the game's call: slot 25 is never called again
     Line("tasklet natives marked=%d", markedCount);
-    if (foreign) Note("%d game calls are replaced by another mod: they keep the game's route (see the log)", foreign);
+    if (foreign) Note("%d game calls are replaced or rewritten by another mod: they keep the game's route (the log names them)", foreign);
 }
 
 }  // namespace ws

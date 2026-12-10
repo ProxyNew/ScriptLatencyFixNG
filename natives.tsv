@@ -190,7 +190,7 @@ Debug.PlayerMoveToAndWait	kWrite	kPX	0	pTeleport	0	Moves the player and waits; r
 Debug.QuitGame	kWrite	0	0	0	0	Asks the game to quit; every writer of that flag stores the same value.
 Debug.SetFootIK	kWrite	0	0	0	0	Turns foot placement on or off; one byte that any reader may see either way.
 Debug.SetGodMode	kWrite	0	0	0	0	Turns god mode on or off; one byte that readers may see either way.
-Debug.ToggleAI	kWrite	kPX|kHigh	0	0	0	Toggles AI for everyone; walks nearby actors under the plugin's own lock and the game's nearby-actors lock.
+Debug.ToggleAI	kOther	0	0	0	0	Toggles AI for everyone; kept on the game's queue: po3 Tweaks' default Toggle Global AI fix replaces its callee with EnableAI calls on every nearby actor, which must run on the main thread.
 Debug.ToggleCollisions	kWrite	kPX	0	0	0	Toggles collision; runs under the plugin's own lock; the physics world reads the flags only outside that time.
 Debug.ToggleMenus	kWrite	kPX	0	0	0	Toggles the interface; flips one byte under the plugin's own lock so two calls cannot cancel out.
 Debug.Trace	kPureKind	0	0	0	0	Writes to the log; the game already runs it at once and the plugin leaves it.
@@ -232,7 +232,7 @@ Form.RegisterForSleep	kWrite	0	0	0	0	Registers for sleep events; runs at once, t
 Form.RegisterForTrackedStatsEvent	kWrite	0	0	0	0	Registers for tracked-stat events; runs at once, the object's identity data is never freed meanwhile.
 Form.RegisterForUpdate	kNeutral	0	0	0	0	Registers for repeating updates; runs at once, it only adds a registration.
 Form.RegisterForUpdateGameTime	kNeutral	0	0	0	0	Registers for repeating game-time updates; runs at once, it only adds a registration.
-Form.SetPlayerKnows	kOther	0	0	0	0	Marks a record as known to the player; left as in the unmodded game.
+Form.SetPlayerKnows	kOther	0	0	0	0	Marks a record as known to the player; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
 Form.SetWeight	kWrite	0	0	0	0	Sets an item's weight in a single store.
 Form.UnregisterForAnimationEvent	kNeutral	kReg	0	0	0	Unregisters an animation event; runs at once while holding the game's animation-event registration lock.
 Form.UnregisterForLOS	kWrite	0	0	0	0	Unregisters line-of-sight events; runs at once, the object's identity data is never freed meanwhile.
@@ -241,7 +241,7 @@ Form.UnregisterForTrackedStatsEvent	kWrite	0	0	0	0	Unregisters tracked-stat even
 Form.UnregisterForUpdate	kNeutral	0	0	0	0	Unregisters update events; runs at once, it only removes a registration.
 Form.UnregisterForUpdateGameTime	kNeutral	0	0	0	0	Unregisters game-time updates; runs at once, it only removes a registration.
 FormList.AddForm	kWrite	kPX	0	0	0	Adds a record to a form list; runs under the plugin's own lock with the other list changers.
-FormList.AddForms	kOther	0	0	0	0	Adds several records to a form list; left as in the unmodded game.
+FormList.AddForms	kOther	0	0	0	0	Adds several records to a form list; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
 FormList.Find	kRead	kPS	0	0	0	Finds a record's index in a form list; shares the plugin's lock with the natives that grow or free the list.
 FormList.GetAt	kRead	kPS	0	0	0	Reads a form list entry; shares the plugin's lock with the natives that grow or free the list.
 FormList.GetSize	kRead	kPS	0	0	0	Reads a form list's size; shares the plugin's lock with the natives that grow or free the list.
@@ -300,7 +300,7 @@ Game.SendWereWolfTransformation	kWrite	kPX|kHigh	0	0	0	Starts the werewolf chang
 Game.SetAllowFlyingMountLandingRequests	kWrite	0	0	0	0	Allows or forbids flying-mount landings; one byte store that readers take alone.
 Game.SetBeastForm	kWrite	kPX	0	0	0	Sets beast-form state; runs under the plugin's own lock; the overlap with background loading exists in the unmodded game too.
 Game.SetCameraTarget	kWrite	0	0	0	0	Sets whom the camera follows; one handle store; other changes come from main-thread camera code in order.
-Game.SetGameSettingString	kOther	0	0	0	0	Changes a text game setting; left as in the unmodded game.
+Game.SetGameSettingString	kOther	0	0	0	0	Changes a text game setting; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
 Game.SetHudCartMode	kWrite	kPX	0	0	0	Switches the interface's cart mode; runs under the plugin's own lock with the other interface natives.
 Game.SetInChargen	kWrite	0	0	0	0	Sets character-creation flags; one byte store; other changers run on the main thread in order.
 Game.SetPlayerReportCrime	kWrite	kPX	0	0	0	Sets whether the player reports crimes; one flag byte changed under the plugin's own lock.
@@ -329,21 +329,21 @@ Ingredient.LearnNextEffect	kWrite	kPX	0	0	0	Marks an ingredient's next effect as
 Keyword.SendStoryEvent	kWrite	0	0	0	0	Sends a story event; adds it to the event list under that list's lock.
 Keyword.SendStoryEventAndWait	kWrite	0	0	0	0	Sends a story event and waits; the event and the waiter are added under the game's locks before the event is handled.
 LeveledActor.AddForm	kWrite	kPX	0	0	0	Adds an entry to a leveled actor list; grows the list, so runs under the plugin's own lock with the other list changers.
-LeveledActor.GetNthCount	kOther	0	0	0	0	Reads a leveled list entry's count; left as in the unmodded game.
-LeveledActor.GetNthForm	kOther	0	0	0	0	Reads a leveled list entry's record; left as in the unmodded game.
-LeveledActor.GetNthLevel	kOther	0	0	0	0	Reads a leveled list entry's level; left as in the unmodded game.
-LeveledActor.GetNumForms	kOther	0	0	0	0	Reads a leveled list's size; left as in the unmodded game.
+LeveledActor.GetNthCount	kOther	0	0	0	0	Reads a leveled list entry's count; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+LeveledActor.GetNthForm	kOther	0	0	0	0	Reads a leveled list entry's record; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+LeveledActor.GetNthLevel	kOther	0	0	0	0	Reads a leveled list entry's level; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+LeveledActor.GetNumForms	kOther	0	0	0	0	Reads a leveled list's size; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
 LeveledActor.Revert	kWrite	kPX	0	0	0	Removes added entries from a leveled actor list, freeing them; runs under the plugin's own lock with the list changers.
-LeveledActor.SetNthCount	kOther	0	0	0	0	Sets a leveled list entry's count; left as in the unmodded game.
-LeveledActor.SetNthLevel	kOther	0	0	0	0	Sets a leveled list entry's level; left as in the unmodded game.
+LeveledActor.SetNthCount	kOther	0	0	0	0	Sets a leveled list entry's count; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+LeveledActor.SetNthLevel	kOther	0	0	0	0	Sets a leveled list entry's level; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
 LeveledItem.AddForm	kWrite	kPX	0	0	0	Adds an entry to a leveled item list; grows the list, so runs under the plugin's own lock with the other list changers.
-LeveledItem.GetNthCount	kOther	0	0	0	0	Reads a leveled list entry's count; left as in the unmodded game.
-LeveledItem.GetNthForm	kOther	0	0	0	0	Reads a leveled list entry's record; left as in the unmodded game.
-LeveledItem.GetNthLevel	kOther	0	0	0	0	Reads a leveled list entry's level; left as in the unmodded game.
-LeveledItem.GetNumForms	kOther	0	0	0	0	Reads a leveled list's size; left as in the unmodded game.
+LeveledItem.GetNthCount	kOther	0	0	0	0	Reads a leveled list entry's count; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+LeveledItem.GetNthForm	kOther	0	0	0	0	Reads a leveled list entry's record; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+LeveledItem.GetNthLevel	kOther	0	0	0	0	Reads a leveled list entry's level; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+LeveledItem.GetNumForms	kOther	0	0	0	0	Reads a leveled list's size; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
 LeveledItem.Revert	kWrite	kPX	0	0	0	Removes added entries from a leveled item list, freeing them; runs under the plugin's own lock with the list changers.
-LeveledItem.SetNthCount	kOther	0	0	0	0	Sets a leveled list entry's count; left as in the unmodded game.
-LeveledItem.SetNthLevel	kOther	0	0	0	0	Sets a leveled list entry's level; left as in the unmodded game.
+LeveledItem.SetNthCount	kOther	0	0	0	0	Sets a leveled list entry's count; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+LeveledItem.SetNthLevel	kOther	0	0	0	0	Sets a leveled list entry's level; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
 Light.GetWarmthRating	kRead	0	0	0	0	Returns a light's warmth, a fixed value.
 Location.GetKeywordData	kRead	kPS	0	0	0	Reads a location's keyword value; shares the plugin's lock with SetKeywordData.
 Location.GetRefTypeAliveCount	kRead	0	0	pKill|pFunctor	0	Counts living references of a type in a location; waits while any kill or enable/disable is queued.
@@ -375,8 +375,8 @@ Math.tan	kPureKind	0	0	0	0	Pure arithmetic; the game already runs it at once and
 Message.ResetHelpMessage	kWrite	kPX	0	0	0	Lets a help message show again; changes the shown list under the plugin's own lock with the other help-message natives.
 Message.Show	kWrite	kPX	tMessage	0	0	Shows a message box; under the plugin's own interface lock, and only when no button has a condition, since conditions can run any check.
 Message.ShowAsHelpMessage	kWrite	kPX	0	0	0	Shows a help message; runs under the plugin's own lock with every other native that posts to the interface.
-MiscUtil.SetFreeCameraState	kOther	0	0	0	0	Turns the free camera on or off; left as in the unmodded game.
-MiscUtil.ToggleFreeCamera	kOther	0	0	0	0	Toggles the free camera; left as in the unmodded game.
+MiscUtil.SetFreeCameraState	kOther	0	0	0	0	Turns the free camera on or off; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+MiscUtil.ToggleFreeCamera	kOther	0	0	0	0	Toggles the free camera; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
 MusicType.Add	kWrite	kPX	0	0	0	Adds music to the scripted music list; runs under the plugin's own lock with MusicType.Remove.
 MusicType.Remove	kWrite	kPX	0	0	0	Removes music from the scripted music list; runs under the plugin's own lock with MusicType.Add.
 ObjectReference.AddDependentAnimatedObjectReference	kWrite	0	0	0	0	Links a reference's animation to another; every write is under the game's own locks.
@@ -496,8 +496,8 @@ Quest.SetObjectiveDisplayed	kWrite	kPX	tQuestSinks	0	0	Shows an objective; under
 Quest.SetObjectiveFailed	kWrite	kPX	tQuestSinks	0	0	Fails an objective; under the plugin's own lock with other quest changers, only when no other mod listens to quest events.
 Quest.Stop	kWrite	kPX	0	0	oQuest	Stops a quest; only sets a flag, under the plugin's own lock; the shutdown runs later and is tracked so quest reads wait for it.
 Quest.UpdateCurrentInstanceGlobal	kWrite	kPX	0	pQuest	0	Updates a quest's text value; under the plugin's own lock with the other quest changers; waits while quest clean-up is queued.
-ReferenceAlias.Clear	kOther	0	0	0	0	Clears a reference alias; left as in the unmodded game.
-ReferenceAlias.ForceRefTo	kOther	0	0	0	0	Fills a reference alias; left as in the unmodded game.
+ReferenceAlias.Clear	kOther	0	0	0	0	Clears a reference alias; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+ReferenceAlias.ForceRefTo	kOther	0	0	0	0	Fills a reference alias; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
 ReferenceAlias.GetReference	kPureKind	0	0	0	0	Reads a reference alias's reference; the game already runs it at once and the plugin leaves it.
 Scene.GetOwningQuest	kRead	0	0	0	0	Reads a scene's quest; load-time data.
 Scene.IsActionComplete	kRead	0	0	0	0	Reads whether a scene action is complete in a single read; actions are set at load.
@@ -516,8 +516,8 @@ Spell.IsHostile	kRead	0	0	0	0	Reads whether a spell is hostile; one value set at
 Spell.Preload	kWrite	kPX	0	0	0	Preloads a spell's models; runs under the plugin's own lock; the overlap with background loading exists in the unmodded game too.
 Topic.Add	kWrite	0	0	0	0	Adds a topic for the player; sets one bit that only this native sets, so order does not matter.
 TopicInfo.GetOwningQuest	kRead	0	0	0	0	Reads a dialogue line's quest; load-time links to records that are never freed.
-UI.CloseCustomMenu	kOther	0	0	0	0	Closes a custom menu; left as in the unmodded game.
-UI.OpenCustomMenu	kOther	0	0	0	0	Opens a custom menu; left as in the unmodded game.
+UI.CloseCustomMenu	kOther	0	0	0	0	Closes a custom menu; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
+UI.OpenCustomMenu	kOther	0	0	0	0	Opens a custom menu; kept on the game's queue (where SKSE marks it callable, the plugin sets it back).
 Utility.GetCurrentGameTime	kRead	0	0	0	0	Reads the game time in a single read.
 Utility.GetCurrentRealTime	kRead	0	0	0	0	Reads the real run time in a single read.
 Utility.IsInMenuMode	kRead	0	0	0	0	Reads whether a menu is open; single bytes written once per frame.

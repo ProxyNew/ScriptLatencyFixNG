@@ -37,7 +37,10 @@ Every switch is on by default.
   the unmodded game, so a script always sees its own changes. FastMode=0 leaves every function on the game's route;
   Rollover, NoStackDumps and ErrorSkipFormat stay.
 - Beside Papyrus Tweaks with its native speed-up on (bSpeedUpNativeCalls), FastMode is off and the log says so.
-  Only one of the two fast modes runs at a time.
+  Only one of the two fast modes runs at a time. Papyrus Tweaks' default `iStackDumpTimeoutMS=15000` patches the same
+  check NoStackDumps does, so NoStackDumps stays off; set it to 0 there to let NoStackDumps run.
+- Whatever another mod switches off or limits is logged and, with SKSE Menu Framework, listed on the plugin's menu
+  page; the on-screen box says how many such notes there are.
 - `ErrorSkipFormat`: a script error's message and stack trace are not built when nothing reads them (Papyrus logging is
   off and no log listener is registered). The error is still counted and posted, with an empty text.
 
@@ -100,11 +103,14 @@ section to `ScriptLatencyFixNG.ini` and `[ScriptLatencyFixNG]` to keep your sett
 - po3 Tweaks' fast RandomInt and RandomFloat mark the same two functions FastMode marks; with both, they follow
   this plugin's rules (at once only in the script update).
 - Papyrus Tweaks' `DisableFastMode()` is not read: no mod is known to call it.
-- FastMode runs game functions on script threads that the unmodded game runs on the main thread. Another plugin's
-  hook inside such a function that keeps its own state without a lock could crash there. None is known (Engine Fixes,
-  Papyrus Tweaks, po3 Tweaks, Custom Skills Framework, Actor Value Generator and its public add-ons were checked). If
-  a crash log shows another plugin's DLL on a thread that is not the main thread, try `FastMode=0` and report both
-  plugins.
+- FastMode runs game functions on script threads that the unmodded game runs on the main thread. A function another
+  mod replaced, or rewrote at its start (Improved Camera's ForceFirstPerson/ForceThirdPerson, Skyrim Souls RE's
+  IsInMenuMode), keeps the game's route, and the log names it. Debug.ToggleAI always keeps it: po3 Tweaks' default
+  Toggle Global AI fix rewrites the function it calls. A hook deeper inside such a function is not seen; the ones
+  known (True Directional Movement's camera hooks, TrueHUD's cart-mode message) only store single values. Engine
+  Fixes, Papyrus Tweaks, po3 Tweaks, both Papyrus Extenders, MPNG, Display Tweaks, Custom Skills Framework, Actor
+  Value Generator and its public add-ons were checked. If a crash log shows another plugin's DLL on a thread that is
+  not the main thread, try `FastMode=0` and report both plugins.
 
 ## Build
 
