@@ -132,6 +132,11 @@ log (beside the DLL when that folder is missing): what was installed, then one c
 - `DumpStackCap=0` leaves the game's own dump (with `NoStackDumps=0`).
 - A game or SKSE function another plugin has registered its own code for is left on the game's route, with a log line;
   one re-registered after the game's data has loaded is not seen.
+- Another plugin that writes at the native-call site (0144EAF2), the callable test (0144E990) or the task push
+  (00659699) after this plugin turns its marks off for the session, with the site in the log: a hook there cannot be
+  chained safely.
+- po3 Tweaks' fast RandomInt and RandomFloat mark the same two functions TaskletNatives marks; with both, they follow
+  this plugin's rules (at once only in the script update).
 - Papyrus Tweaks' `DisableFastMode()` is not read: no mod is known to call it.
 - OffThreadLog: lines still queued when the game crashes or quits are lost (SKSE sends no quit message).
 
