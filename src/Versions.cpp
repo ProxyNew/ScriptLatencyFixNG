@@ -1,6 +1,5 @@
-// The game versions Whirlwind Scripts supports: per version the addresses it reads, calls or patches (relative to
-// the image, in At order), the overload check NoStackDumps clears, the object offsets that move, and the natives that
-// stay queued. versions/sites.tsv and versions/PORT-<v>.md give each value's proof; port-<v>.tsv each native's.
+// The game versions Script Latency Fix NG supports: per version the addresses (in At order), the bytes of the overload
+// check NoStackDumps clears (registers and the VM offset differ), the object offsets and the natives that stay queued.
 #include "Common.h"
 
 namespace ws {
@@ -35,7 +34,6 @@ constexpr uint32_t kAtVR[kAts] = {
     0x602620, 0x2FFE860, 0x123050, 0x2FC62C8, 0x63FC50, 0x1FFE10, 0x2F8A888, 0x1F82AD8, 0x6EEA10, 0x339570,
     0x6EEB00, 0x6EE830, 0x29F800, 0x34C680, 0x390450, 0x1EACB28, 0x1281D9D, 0x127889F, 0x18E2148, 0x1EAB4E0,
     0x12765B0, 0x649910, 0x16C54C0, 0x5C5C20};
-// The overload check NoStackDumps clears (registers and the VM offset differ by version).
 constexpr uint8_t kDumpsAE[33] = {0x05, 0x88, 0x13, 0, 0, 0x3B, 0xC5, 0x73, 0x18, 0x8B, 0x86, 0xA4, 0x87, 0, 0, 0x05,
                                   0x60, 0xEA, 0, 0, 0x3B, 0xC5, 0x73, 0x09, 0x41, 0xB6, 0x01, 0x89, 0xAE, 0xA4, 0x87, 0, 0};
 constexpr uint8_t kDumpsSE[33] = {0x05, 0x88, 0x13, 0, 0, 0x3B, 0xC6, 0x73, 0x18, 0x8B, 0x87, 0xA4, 0x87, 0, 0, 0x05,
@@ -51,8 +49,7 @@ constexpr Version kVersions[] = {
     {Runtime(1, 7, 104), "1.7.104", kAt1104, kDumpsAE, {0x692, 0xF8, 0xC8, 0x160, 0x200, 0x18, 0x130},
      {{"Form", "GetWeight"}, {"Form", "SetWeight"}}},
     {Runtime(1, 5, 97), "1.5.97", kAtSE, kDumpsSE, kOffSE, {}},
-    // VR: the SetINI writers and the fader post add VR-only writes (versions/port-vr-followup-*.tsv); SKSEVR's
-    // Form.GetWeight and SetWeight were not read.
+    // VR: the SetINI writers and the fader post add VR-only writes; SKSEVR's GetWeight and SetWeight were not read.
     {Runtime(1, 4, 15), "VR 1.4.15", kAtVR, kDumpsVR, {0xC77, 0xF0, 0xC0, 0x158, 0x1F8, 0x10, 0x128},
      {{"Utility", "SetINIFloat"}, {"Utility", "SetINIBool"}, {"Utility", "SetINIInt"}, {"Game", "FadeOutGame"},
       {"Game", "QuitToMainMenu"}, {"Form", "GetWeight"}, {"Form", "SetWeight"}}},

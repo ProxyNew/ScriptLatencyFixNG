@@ -1,108 +1,94 @@
-// Writing into the game's code: stubs near the image, 8-byte stores, pointer-slot swaps, call sites and detours, and
-// the load-time check that the call sites FastMode relies on are still ours.
+// Writing into the game's code: stubs near the image, code writes, pointer-slot swaps, call sites, the entry detour,
+// and the load-time check that the call sites FastMode relies on are still ours.
 #include "Common.h"
-#include <cstdio>
 
 namespace ws {
-
+namespace {
+// 48 bytes within rel32 reach below the image, or nullptr.
 uint8_t* Stub() {
     static uint8_t* stubs = nullptr;
-    for (uintptr_t a = (g_exe - 0x10000000) & ~static_cast<uintptr_t>(0xFFFF); !stubs && a > g_exe - 0x70000000; a -= 0x10000)
+    for (uintptr_t a = (g_exe - 0x10000000) & ~uintptr_t(0xFFFF); !stubs && a > g_exe - 0x70000000; a -= 0x10000)
         stubs = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(a), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
     return stubs ? (stubs += 48) - 48 : nullptr;
 }
-
+// jmp [rip+0] to, 14 bytes.
 void AbsJump(uint8_t* at, uintptr_t to) { at[0] = 0xFF, at[1] = 0x25, memset(at + 2, 0, 4), memcpy(at + 6, &to, 8); }
+// The first n bytes at c become a call (E8) or jump (E9) to stub and nops; size bytes are written.
+bool Redirect(uint8_t* c, uint8_t op, const uint8_t* stub, size_t n, size_t size) {
+    uint8_t p[16];
+    memcpy(p, c, 16);
+    memset(p, 0x90, n);
+    p[0] = op;
+    const int32_t rel = static_cast<int32_t>(stub - (c + 5));
+    memcpy(p + 1, &rel, 4);
+    return Write(reinterpret_cast<uintptr_t>(c), p, size);
+}
+// The watched call sites, as written. Another plugin that writes there afterwards (no known instance) would bypass
+// the locks or the checks while the marks stay: when a save loads or a new game starts (plugins hook at load) the
+// bytes are compared, and a change stops the marks. Written and read on the main thread only.
+struct Ours { const uint8_t* at; size_t n; uint8_t b[16]; } g_ours[2];
+int g_oursN = 0;
+}  // namespace
 
-// One write, so no thread runs a half-written patch.
-void Store8(uint32_t rva, const uint8_t* bytes) {
-    void* f = reinterpret_cast<void*>(g_exe + rva);
+// The one store means no thread runs a half-written patch; other writes are made before a game thread runs the bytes.
+bool Write(uintptr_t at, const void* bytes, size_t n) {
+    void* p = reinterpret_cast<void*>(at);
     DWORD old;
-    VirtualProtect(f, 8, PAGE_EXECUTE_READWRITE, &old);
-    InterlockedExchange64(static_cast<volatile LONG64*>(f), *reinterpret_cast<const LONG64*>(bytes));
-    VirtualProtect(f, 8, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), f, 8);
+    if (!VirtualProtect(p, n, PAGE_EXECUTE_READWRITE, &old)) return false;
+    if (n == 8 && !(at & 7)) InterlockedExchange64(static_cast<volatile LONG64*>(p), *static_cast<const LONG64*>(bytes));
+    else memcpy(p, bytes, n);
+    VirtualProtect(p, n, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, n);
+    return true;
 }
 
-// prev gets what slot s held; false: it changed while swapping.
-bool Swap(uintptr_t* slots, int s, void* fn, uintptr_t& prev) {
-    prev = slots[s];
+// By compare-exchange against the game's function: a slot another plugin swapped first is left.
+bool Swap(uintptr_t slot, At game, void* fn) {
+    void* p = reinterpret_cast<void*>(slot);
+    void* was = reinterpret_cast<void*>(Addr(game));
     DWORD old;
-    VirtualProtect(&slots[s], 8, PAGE_READWRITE, &old);
-    const bool ok = InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(&slots[s]), fn,
-                                                      reinterpret_cast<void*>(prev)) == reinterpret_cast<void*>(prev);
-    VirtualProtect(&slots[s], 8, old, &old);
+    VirtualProtect(p, 8, PAGE_READWRITE, &old);
+    const bool ok = InterlockedCompareExchangePointer(static_cast<void* volatile*>(p), fn, was) == was;
+    VirtualProtect(p, 8, old, &old);
     return ok;
 }
 
-// The call site patches FastMode's marks rely on (the native call, the callable test), as written. Another plugin
-// that writes there afterwards (no known instance) would bypass the locks or the checks while the marks stay: when a
-// save loads or a new game starts (plugins hook at load), the bytes are compared, and a change stops the marks.
-namespace {
-struct Ours { uintptr_t at; size_t n; uint8_t b[16]; };
-Ours g_ours[2];
-int g_oursN = 0;  // written and read on the main thread only (plugin load, load messages)
-}  // namespace
 void CheckOurs() {
     for (int i = 0; i < g_oursN; ++i)
-        if (memcmp(reinterpret_cast<void*>(g_ours[i].at), g_ours[i].b, g_ours[i].n)) {
-            char why[96];
-            _snprintf_s(why, sizeof why, _TRUNCATE, "%08llX was changed by another plugin",
-                        static_cast<unsigned long long>(g_ours[i].at - g_exe));
-            Stop(why);
+        if (memcmp(g_ours[i].at, g_ours[i].b, g_ours[i].n)) {
             g_oursN = 0;
+            Stop(i ? "the callable test's call was changed by another plugin" : "the native call was changed by another plugin");
         }
 }
 
-// A call site's n game bytes (from rva) become a call to a stub that runs the pre bytes and jumps to fn, then nops.
-// Written before any game thread runs them (plugin load, kPostPostLoad), so the bytes may span two qwords.
-bool CallSite(uint32_t rva, const char* game, size_t n, const char* pre, size_t preN, void* fn) {
-    uint8_t* c = reinterpret_cast<uint8_t*>(g_exe + rva);
+// A call site's n game bytes become a call to a stub that runs the pre bytes and jumps to fn, then nops. Written
+// before any game thread runs them (plugin load, kPostPostLoad, or Install's own use), so they may span two qwords.
+bool CallSite(At site, const char* game, size_t n, const char* pre, size_t preN, void* fn, bool watch) {
+    uint8_t* c = reinterpret_cast<uint8_t*>(Addr(site));
     uint8_t* stub;
     if (memcmp(c, game, n) || !(stub = Stub())) return false;
     memcpy(stub, pre, preN);
     AbsJump(stub + preN, reinterpret_cast<uintptr_t>(fn));
-    uint8_t p[16];
-    memset(p, 0x90, n);
-    p[0] = 0xE8;
-    const int32_t rel = static_cast<int32_t>(stub - (c + 5));
-    memcpy(p + 1, &rel, 4);
-    DWORD old;
-    VirtualProtect(c, n, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(c, p, n);
-    VirtualProtect(c, n, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), c, n);
-    if (g_oursN < 2) {
+    if (!Redirect(c, 0xE8, stub, n, n)) return false;
+    if (watch) {
         Ours& o = g_ours[g_oursN++];
-        o.at = reinterpret_cast<uintptr_t>(c), o.n = n, memcpy(o.b, c, n);
+        o.at = c, o.n = n, memcpy(o.b, c, n);
     }
     return true;
 }
 
-// Sends exe+rva to fn through a stub near the image, *orig the trampoline: the first len bytes (whole instructions,
-// position independent, len 5..8) must be check and move to the trampoline. Else nullptr, with the first bytes in why.
-void* Detour(uint32_t rva, const char* check, size_t len, void* fn, void** orig, char (&why)[48]) {
-    uint8_t* f = reinterpret_cast<uint8_t*>(g_exe + rva);
-    if (memcmp(f, check, len) != 0) {
-        for (size_t i = 0; i < len; ++i) snprintf(why + i * 3, 4, " %02X", f[i]);
-        return nullptr;
-    }
-    uint8_t* jump = Stub();
-    if (!jump) return strcpy_s(why, " (no stub page)"), nullptr;
-    uint8_t* tramp = jump + 16;
+// A function entry's first n bytes (whole instructions, position independent, 5 to 8) move to a trampoline (*orig) and
+// become the 5-byte E9 other plugins' hooks chain through, to a stub that jumps to fn. Entries are 16-aligned, so
+// the jump goes in with one 8-byte store.
+bool Detour(At entry, const char* game, size_t n, void* fn, uintptr_t* orig) {
+    uint8_t* f = reinterpret_cast<uint8_t*>(Addr(entry));
+    uint8_t* jump;
+    if (memcmp(f, game, n) || !(jump = Stub())) return false;
     AbsJump(jump, reinterpret_cast<uintptr_t>(fn));
-    memcpy(tramp, f, len);
-    AbsJump(tramp + len, g_exe + rva + len);
-    *orig = tramp;  // before the jump is written: a thread entering at once finds it
-    const int32_t rel = static_cast<int32_t>(jump - (f + 5));
-    uint8_t patch[8];  // function entries are 16-aligned: one 8-byte store, so no thread sees a half-written jump
-    memcpy(patch, f, 8);
-    patch[0] = 0xE9;
-    memcpy(patch + 1, &rel, 4);
-    memset(patch + 5, 0x90, len - 5);
-    Store8(rva, patch);
-    why[0] = 0;
-    return tramp;
+    memcpy(jump + 16, f, n);
+    AbsJump(jump + 16 + n, reinterpret_cast<uintptr_t>(f) + n);
+    *orig = reinterpret_cast<uintptr_t>(jump + 16);  // before the jump is written: a thread entering at once finds it
+    return Redirect(f, 0xE9, jump, n, 8);
 }
 
 }  // namespace ws
