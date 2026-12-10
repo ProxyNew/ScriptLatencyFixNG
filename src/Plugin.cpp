@@ -1,4 +1,4 @@
-// Script Latency Fix NG 1.0.1: an SKSE plugin for Skyrim SE 1.5.97, 1.6.640, 1.6.1170 and 1.7.104 and Skyrim VR
+// Script Latency Fix NG 1.1.0: an SKSE plugin for Skyrim SE 1.5.97, 1.6.640, 1.6.1170 and 1.7.104 and Skyrim VR
 // 1.4.15, without CommonLib. FastMode lets audited native functions run at once on the script's thread instead of
 // waiting a frame for the main thread; Rollover gives the script engine's message queue the frame time its other
 // shares leave unused; NoStackDumps stops the engine's stack dumps under load; ErrorSkipFormat skips building
@@ -129,7 +129,7 @@ struct VersionData {
     uint32_t versionIndependenceEx, versionIndependence, compatibleVersions[16], seVersionRequired;
 };
 __declspec(dllexport) VersionData SKSEPlugin_Version = {
-    1, 1u << 24 | 1u << 4, "ScriptLatencyFixNG", "", "", 1, 0, {Runtime(1, 6, 1170), Runtime(1, 6, 640), Runtime(1, 7, 104)}, 0};
+    1, 1u << 24 | 1u << 16, "ScriptLatencyFixNG", "", "", 1, 0, {Runtime(1, 6, 1170), Runtime(1, 6, 640), Runtime(1, 7, 104)}, 0};
 
 struct SKSEInterface {
     uint32_t skseVersion, runtimeVersion, editorVersion, isEditor;
@@ -173,11 +173,11 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     g_ver = FindVersion(skse->runtimeVersion);
     if (!g_ver) {
-        Line("Script Latency Fix NG 1.0.1: runtime %08X is not 1.5.97, 1.6.640, 1.6.1170, 1.7.104 or "
+        Line("Script Latency Fix NG 1.1.0: runtime %08X is not 1.5.97, 1.6.640, 1.6.1170, 1.7.104 or "
              "VR 1.4.15, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Script Latency Fix NG 1.0.1 for Skyrim %s", g_ver->name);
+    Line("Script Latency Fix NG 1.1.0 for Skyrim %s", g_ver->name);
     auto* papyrus = static_cast<PapyrusInterface*>(skse->QueryInterface(2));      // kInterface_Papyrus
     auto* messaging = static_cast<MessagingInterface*>(skse->QueryInterface(5));  // kInterface_Messaging
     if (!papyrus || !messaging || !papyrus->Register(&OnVm) || !messaging->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {

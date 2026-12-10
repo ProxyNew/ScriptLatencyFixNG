@@ -165,6 +165,7 @@ void __stdcall Page() {
         for (int i = 0; i < notes; ++i) ig_text("  - %s", g_notes[i]);
     }
     ig_separator();
+    if (!g_fastOn) return ig_text("Nothing to measure: the script lag is measured through FastMode's hooks, which are not in.");
     if (!g_box) return ig_text("Measuring is off (it costs nothing then): switch the box on to measure the script lag.");
     ShownRow rows[5];
     for (int i = 0, n = ShownRows(rows); i < n; ++i) ig_text("%-27s %s", rows[i].label, rows[i].value);
@@ -181,14 +182,14 @@ void __stdcall Box() {
     const float fs = disp.y / 45 > 14 ? disp.y / 45 : 14, x0 = disp.x * 0.015f, y0 = disp.y * 0.03f, w = fs * 17,
                 lh = fs * 1.2f, gh = fs * 2.6f;
     ShownRow rows[5];
-    const int n = ShownRows(rows);
+    const int n = g_fastOn ? ShownRows(rows) : 0;  // without FastMode's hooks there is nothing to measure
     const bool noted = g_noteCount > 0;
-    const float h = lh * (n + 2.4f + noted) + gh + fs * 0.8f;
+    const float h = lh * (n + 2.4f + noted) + (n ? gh + fs * 0.8f : 0);
     ig_rect(dl, {x0, y0}, {x0 + w, y0 + h}, Rgba(10, 12, 16, 205), fs * 0.3f, 0);
     float y = y0 + fs * 0.4f;
     ig_dtext(dl, font, fs, {x0 + fs * 0.6f, y}, Rgba(110, 200, 255), "SCRIPT LATENCY FIX NG", nullptr, 0, nullptr);
     y += lh;
-    ig_dtext(dl, font, fs * 0.75f, {x0 + fs * 0.6f, y}, g_paused || FastModeStopped() ? Rgba(255, 190, 90) : Rgba(170, 170, 170), State(), nullptr, 0, nullptr);
+    ig_dtext(dl, font, fs * 0.75f, {x0 + fs * 0.6f, y}, !g_fastOn || g_paused || FastModeStopped() ? Rgba(255, 190, 90) : Rgba(170, 170, 170), State(), nullptr, 0, nullptr);
     y += lh;
     if (noted) {
         char line[64];
@@ -201,6 +202,7 @@ void __stdcall Box() {
         ig_dtext(dl, font, fs, {x0 + fs * 0.6f, y}, Rgba(170, 170, 170), rows[i].label, nullptr, 0, nullptr);
         ig_dtext(dl, font, fs, {x0 + fs * 11.5f, y}, rows[i].col, rows[i].value, nullptr, 0, nullptr);
     }
+    if (!n) return;
     const float gx = x0 + fs * 0.6f, gw = w - fs * 1.2f;
     y += fs * 0.2f;
     ig_rect(dl, {gx, y}, {gx + gw, y + gh}, Rgba(255, 255, 255, 18), 0, 0);

@@ -15,9 +15,9 @@ Every switch is on by default.
 - `Rollover`: the engine's message slice (latent functions returning to their scripts) also gets the frame time the
   engine's other script work left unused.
 - `FastMode`: game functions a script calls run at once on the script's own thread instead of waiting for the
-  engine's next message slice. 492 functions, each decided by a full audit of the game's code and a second independent
+  engine's next message slice. 491 functions, each decided by a full audit of the game's code and a second independent
   review (`natives.tsv` lists every function with the reason in one line). 187 of them run at once only when their
-  own checks pass, else they wait a slice as in the unmodded game; 188 run under a lock (285 have one or both). A
+  own checks pass, else they wait a slice as in the unmodded game; 187 run under a lock (284 have one or both). A
   check may test the arguments (a plain reference, loaded 3D, an item without an equip slot, a bool's value, a wait
   above 0), refuse while the game still has work queued that the function would read (a queued task for the same
   reference, a kill, a spell or perk change, a quest stop, a weather change, the player's teleport), or refuse while a
@@ -25,8 +25,8 @@ Every switch is on by default.
   them change the same data at once; some also take the game's own lock around the call. Only a script thread takes
   the plugin's lock, before the function starts and holding no game lock, so a thread holding a game lock never waits
   for it.
-- With FastMode, 28 functions always wait a slice, so they never run beside a moved function that changes the same
-  data or wait on the main thread: ReferenceAlias.ForceRefTo and Clear, FormList.AddForms, SKSE's UI.OpenCustomMenu,
+- With FastMode, 29 functions always wait a slice, so they never run beside a moved function that changes the same
+  data or wait on the main thread: ReferenceAlias.ForceRefTo and Clear, FormList.AddForms, Debug.ToggleAI, SKSE's UI.OpenCustomMenu,
   CloseCustomMenu and Form.SetPlayerKnows, Game.SetGameSettingString, SKSE's leveled-list getters and setters,
   PapyrusUtil's free-camera functions, and others. UnequipAll, UnequipItemSlot, EquipItem, UnequipItem, SetOutfit,
   EquipShout, UnequipShout, RemoveShout, Spell.Unload, Disable/EnablePlayerControls, AdvanceSkill, SetPlayerAIDriven
@@ -55,6 +55,21 @@ Every patch is written while the plugins load or the data loads, before any game
   Game.FadeOutGame and QuitToMainMenu (VR adds main-thread work to them).
 - SKSE for that version. No Address Library or CommonLib needed.
 
+## In-game menu (optional)
+
+With [SKSE Menu Framework](https://www.nexusmods.com/skyrimspecialedition/mods/120352) installed, its menu has a page
+"Script Latency Fix NG / Script lag":
+
+- what is running: FastMode on, paused, off or switched off by itself, and any conflict another mod caused (the same
+  lines as the log);
+- a FastMode switch for the session, to compare with the unmodded game in place (it is on again at the next start);
+- "Measure and show the box on screen": a box over the game with the average script lag (how long a script waits for a
+  game call, averaged over every call), the calls waiting, the worst wait in the last second, the game calls run at
+  once and queued per second, and a 60 s graph. Measuring runs only while the box is on and costs nothing otherwise;
+  `ShowBox=1` in the ini shows it from the start.
+
+Without SKSE Menu Framework the plugin works the same, without the page.
+
 ## Install
 
 Install the archive with a mod manager, or copy `ScriptLatencyFixNG.dll` and `ScriptLatencyFixNG.ini` into
@@ -66,6 +81,7 @@ NoStackDumps=1
 Rollover=1
 FastMode=1
 ErrorSkipFormat=1
+ShowBox=0
 ```
 
 The log, `ScriptLatencyFixNG.log`, is written to `Documents\My Games\Skyrim Special Edition\SKSE` beside SKSE's own

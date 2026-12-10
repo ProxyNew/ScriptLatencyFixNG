@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 (10 Dec 2026)
+
+- Optional in-game page with SKSE Menu Framework: what is running and any conflict another mod caused, a FastMode
+  switch for the session, and a script-lag box over the game (measured only while it is shown; `ShowBox` in the ini).
+- A game function another mod rewrote at its start (Improved Camera's ForceFirstPerson/ForceThirdPerson, Skyrim Souls
+  RE's IsInMenuMode) keeps the game's route, and the log names the mod's DLL; before, only a replaced function was
+  seen.
+- Debug.ToggleAI always waits a slice: po3 Tweaks' default Toggle Global AI fix rewrites the function it calls.
+- NoStackDumps' log line says to set Papyrus Tweaks NG's `iStackDumpTimeoutMS=0` when that setting took the patch site.
+
 ## 1.0.1 (10 Dec 2026)
 
 - Skyrim VR: installs under SKSEVR again. SKSEVR reports the one VR build as 1.4.15.1, which 1.0.0 refused ("runtime
