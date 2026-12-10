@@ -718,8 +718,9 @@ volatile bool g_ready = false;  // the kinds below are recorded
 // Every IFunction PIN marks callable, recorded at 01446483 while Install marks (Capture), with its kind.
 // kNeutral: registrations and waits
 enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind };
-// Locks around the call (NativeCall), on every path: PIN's lock exclusive or shared (kPX, kPS; the main thread also
-// holds it shared around the sound-condition call, CondIsTrue), then the engine's own: the high-actor list's
+// Locks around the call (NativeCall), on every path: PIN's lock exclusive or shared (kPX, kPS; taken only here, by a
+// thread that holds no engine lock, so no engine-lock holder ever waits for it: no wait cycle through it), then the
+// engine's own: the high-actor list's
 // BSReadWriteLock 0319C2B0 for read (kHigh), the animation-event registry's mutex [031AFBA8]+0x10 (kReg),
 // ProcessLists' spinlocks +0x100 and +0x120 (kProc), and self's extra-data list lock +0x18 for read (kExtra; only for
 // the inline call Check passed, whose self it knows: a queued call runs in the message slice as vanilla does).
@@ -742,7 +743,8 @@ struct KindSlot { uintptr_t fn; uint8_t kind, guard, test, post; uint16_t pend; 
 struct Row { const char* script; const char* name; uint8_t kind, guard, test; uint16_t pend; uint8_t post; };
 // The final table's rows (FINAL.tsv, 10 Dec 2026, with the second review): each with its locks, argument test and
 // pending refusals. One PIN lock serves every set the audit named: writers exclusive, so no two guarded writers run
-// at once and none runs beside the main thread's sound conditions (CondIsTrue).
+// at once. The main thread's work in the section (sound conditions included) runs beside the game's own message slice
+// too (Job_VM_update 006D2CD0 runs ProcessRegisteredUpdates on a job worker), so it is not held off (SAFEGUARD.md).
 constexpr Row kFinal[] = {
     {"ActiveMagicEffect", "RegisterForAnimationEvent", kNeutral, kReg, 0, 0, 0},
     {"ActiveMagicEffect", "UnregisterForAnimationEvent", kNeutral, kReg, 0, 0, 0},
@@ -1133,21 +1135,6 @@ thread_local bool t_pinLock = false;
 thread_local uintptr_t t_selfFn = 0, t_selfStack = 0, t_self = 0;  // the inline call Check passed, its self (kExtra)
 void ReadLock(uintptr_t l) { reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCC90C0)(l); }  // BSReadWriteLock, re-entrant
 void ReadUnlock(uintptr_t l) { reinterpret_cast<void (*)(uintptr_t)>(g_exe + 0xCC9380)(l); }
-// The sound-condition call (BGSStandardSoundDef 00325D1C, TESCondition::IsTrue 0049F8F0), which the main thread runs
-// during the section (007EE3E0 > 007F0B50 > BuildSoundDataFromDescriptor 00CB11A0 > vt+8; 005CC910 > 005CFB40 >
-// 00CB11A0) with conditions that may run on any reference and may write what they read (Actor::IsBribed 00662620,
-// the AV caches): under PIN's lock shared, so no kPX native runs beside it. A thread holding the lock does not retake it.
-bool g_condHooked = false;
-bool CondIsTrue(uintptr_t cond, uintptr_t a, uintptr_t b) {
-    const auto isTrue = reinterpret_cast<bool (*)(uintptr_t, uintptr_t, uintptr_t)>(g_exe + 0x49F8F0);
-    if (t_pinLock) return isTrue(cond, a, b);
-    t_pinLock = true;
-    AcquireSRWLockShared(&g_pinLock);
-    const bool r = isTrue(cond, a, b);
-    ReleaseSRWLockShared(&g_pinLock);
-    t_pinLock = false;
-    return r;
-}
 int NativeCall(uintptr_t fn, uintptr_t* stack, void* logger, void* vm, uint8_t tasklet) {
     const Call call = reinterpret_cast<Call>(Read<uintptr_t>(Read<uintptr_t>(fn) + 0x78));
     uint8_t guard = 0;
@@ -1591,7 +1578,7 @@ void Install() {
                functors = fast && on("TaskletFunctors", 1), writers = fast && on("TaskletWriters", 1),
                cheapReads = fast && on("TaskletCheapReads", 1),
                parity = actorReads && on("TaskletParity", 1), audited = fast && on("TaskletAudited", 1),
-               final = audited && actorReads && g_pushHooked && g_condHooked,  // k2d and kFinal: the pending set, CondIsTrue
+               final = audited && actorReads && g_pushHooked,  // kFinal: the pending set
                rollover = on("Rollover", 1);  // parity needs the guard
     Line("FastMode=%d TaskletNatives=%d TaskletRegistrations=%d TaskletActorReads=%d TaskletLatent=%d "
          "TaskletFunctors=%d TaskletWriters=%d TaskletCheapReads=%d TaskletParity=%d TaskletAudited=%d (rows with guards %d) Rollover=%d", fast,
@@ -1746,11 +1733,10 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     if (*slot != g_exe + 0x6D2CD0) Line("the job slot 02011A90 is not the game's VM update job: FastMode off");
     else if (!Swap(slot, 0, reinterpret_cast<void*>(&RoundsJob), prev)) Line("the job slot changed: FastMode off");
     if (!(g_callHooked = HookNativeCall())) Line("0144EAF2 is not AttemptFunctionCall's native call: FastMode off");
-    // The guarded rows' two hooks only when their switches are on: off, the game's code stays as it is.
+    // The guarded rows' hook only when their switches are on: off, the game's code stays as it is.
     if (Ini("FastMode", 1) && Ini("TaskletAudited", 1) && Ini("TaskletActorReads", 1)) {
         g_pushHooked = CallSite(0x659699, "\x48\x8B\x01\x48\x8B\xD6\xFF\x50\x08", 9, "\x48\x8B\xD6", 3, reinterpret_cast<void*>(&Push));
-        g_condHooked = CallSite(0x325D1C, "\xE8\xCF\x9B\x17\x00", 5, "", 0, reinterpret_cast<void*>(&CondIsTrue));
-        if (!g_pushHooked || !g_condHooked) Line("00659699 or 00325D1C is not the game's: the guarded rows off");
+        if (!g_pushHooked) Line("00659699 is not the game's task-queue push: the guarded rows off");
     }
     auto* pap = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* msg = static_cast<MessagingInterface*>(skse->QueryInterface(5));

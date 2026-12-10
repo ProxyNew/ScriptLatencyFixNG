@@ -55,9 +55,10 @@ ErrorRepeatCap defaults to 10, DumpStackCap to 500, and one size (LogQueueKB).
   unmodded game. A check may test the arguments (a plain reference, loaded 3D, an item without an equip slot, a bool's
   value), refuse while the game still has work queued that the function would read (a queued task for the same
   reference, a kill, a spell or perk change, a quest stop, a weather change, the player's teleport), or refuse while a
-  mod listens to the game event the function would send. Writers that share data take the plugin's lock, which the
-  game's sound conditions also take, so no two of them, and none beside those conditions, change the same data at
-  once; some also take the game's own lock around the call. Functions named under an earlier switch that now carry
+  mod listens to the game event the function would send. Writers that share data take the plugin's lock, so no two
+  of them change the same data at once; some also take the game's own lock around the call. Only a script thread
+  takes the plugin's lock, before the function starts and holding no game lock, so a thread holding a game lock never
+  waits for it. Functions named under an earlier switch that now carry
   such a check need these two switches too. UnequipAll, UnequipItemSlot, Disable/EnablePlayerControls, AdvanceSkill,
   SetPlayerAIDriven and Utility.GameTimeToString wait a slice, as do PapyrusUtil's free-camera functions and SKSE's
   leveled-list getters and setters, so they never run beside a moved writer of the same data.
